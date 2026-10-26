@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.digitalwellbeign.data.local.AppDatabase
+import com.example.digitalwellbeign.data.parser.GdprZipParser
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.ui.screen.DashboardScreen
 import com.example.digitalwellbeign.ui.theme.DigitalWellbeignTheme
@@ -15,7 +16,8 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
         val database = AppDatabase.getDatabase(applicationContext)
-        val repository = WellbeingRepository(database.wellbeingDao())
+        val parser = GdprZipParser(applicationContext.contentResolver)
+        val repository = WellbeingRepository(database.wellbeingDao(), parser)
         MainViewModel.Factory(repository)
     }
 
