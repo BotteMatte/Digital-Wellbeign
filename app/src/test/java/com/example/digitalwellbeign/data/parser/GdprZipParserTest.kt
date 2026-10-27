@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -145,5 +146,47 @@ class GdprZipParserTest {
 
         // Verify irrelevant file was ignored
         assertTrue(result.none { it.category == "chats" })
+    }
+
+    @Test
+    fun testParseSampleMetaGdprZip() {
+        val sampleZip = listOf(
+            File("sample_meta_gdpr.zip"),
+            File("../sample_meta_gdpr.zip"),
+            File("D:/informatica/universita/java/Digital-Wellbeign/sample_meta_gdpr.zip")
+        ).firstOrNull { it.exists() }
+
+        if (sampleZip != null) {
+            val result = parser.parseInterestsFromStream(sampleZip.inputStream())
+
+            // Verify your_topics
+            val yourTopics = result.filter { it.category == "your_topics" }
+            assertEquals(10, yourTopics.size)
+            assertTrue(yourTopics.any { it.topic == "Mountain bike" })
+            assertTrue(yourTopics.any { it.topic == "Ciclismo su strada" })
+            assertTrue(yourTopics.any { it.topic == "Intelligenza artificiale" })
+            assertTrue(yourTopics.any { it.topic == "Fotografia paesaggistica" })
+            assertTrue(yourTopics.any { it.topic == "Città da visitare" }) // Mojibake decoded properly
+            assertTrue(yourTopics.any { it.topic == "Sviluppo software" })
+            assertTrue(yourTopics.any { it.topic == "Cucina italiana" })
+            assertTrue(yourTopics.any { it.topic == "Viaggi e natura" })
+            assertTrue(yourTopics.any { it.topic == "Cinema e serie TV" })
+            assertTrue(yourTopics.any { it.topic == "Musica indie rock" })
+
+            // Verify ads_interests
+            val adsInterests = result.filter { it.category == "ads_interests" }
+            assertEquals(5, adsInterests.size)
+            assertTrue(adsInterests.any { it.topic == "E-commerce e shopping" })
+            assertTrue(adsInterests.any { it.topic == "Fitness e benessere" })
+            assertTrue(adsInterests.any { it.topic == "Gadget e smartphone" })
+            assertTrue(adsInterests.any { it.topic == "Scarpe da running" })
+            assertTrue(adsInterests.any { it.topic == "Caffè di specialità" }) // Mojibake decoded properly
+
+            // Verify total
+            assertEquals(15, result.size)
+
+            // Verify media file is ignored
+            assertTrue(result.none { it.category.contains("dummy_photo") || it.topic.contains("dummy") })
+        }
     }
 }
