@@ -189,4 +189,224 @@ class GdprZipParserTest {
             assertTrue(result.none { it.category.contains("dummy_photo") || it.topic.contains("dummy") })
         }
     }
+
+    @Test
+    fun testParseRealMetaStructures() {
+        val zipBytesOut = ByteArrayOutputStream()
+        ZipOutputStream(zipBytesOut).use { zos ->
+            // 1. word_or_phrase_searches.json
+            zos.putNextEntry(ZipEntry("logged_information/recent_searches/word_or_phrase_searches.json"))
+            val searchesJson = """
+                {
+                    "searches_keyword": [
+                        {
+                            "string_map_data": {
+                                "Search": {
+                                    "value": "Gravel bike",
+                                    "timestamp": 1718000000
+                                }
+                            }
+                        }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(searchesJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 2. profile_searches.json
+            zos.putNextEntry(ZipEntry("logged_information/recent_searches/profile_searches.json"))
+            val profileSearchesJson = """
+                {
+                    "searches_user": [
+                        {
+                            "title": "tadejpogacar",
+                            "string_map_data": { "Time": { "timestamp": 1718000000 } }
+                        }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(profileSearchesJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 3. link_history.json
+            zos.putNextEntry(ZipEntry("logged_information/link_history/link_history.json"))
+            val linkHistoryJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "label": "Titolo della pagina del sito web che hai visitato",
+                                "value": "Colnago V4Rs Recensione"
+                            }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            {
+                                "label": "Titolo della pagina del sito web che hai visitato",
+                                "value": "Centro assistenza Instagram"
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(linkHistoryJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 4. ads_viewed.json
+            zos.putNextEntry(ZipEntry("ads_information/ads_and_topics/ads_viewed.json"))
+            val adsViewedJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "title": "Hashtag",
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "label": "Nome", "value": "#ciclismo" },
+                                            { "label": "Nome", "value": "perte" }
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "title": "Titolare",
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "label": "Nome", "value": "Rapha Racing" }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(adsViewedJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 5. advertisers_using_your_activity_or_information.json
+            zos.putNextEntry(ZipEntry("ads_information/instagram_ads_and_businesses/advertisers_using_your_activity_or_information.json"))
+            val advertisersJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "vec": [
+                                    { "value": "Specialized Bicycles" },
+                                    { "value": "Media Marketing Global S.R.L." },
+                                    { "value": "Strava" }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(advertisersJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 6. saved_posts.json
+            zos.putNextEntry(ZipEntry("your_instagram_activity/saved/saved_posts.json"))
+            val savedPostsJson = """
+                [
+                    { "title": "bikepacking_official" }
+                ]
+            """.trimIndent()
+            zos.write(savedPostsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 7. following.json
+            zos.putNextEntry(ZipEntry("connections/followers_and_following/following.json"))
+            val followingJson = """
+                {
+                    "relationships_following": [
+                        { "title": "cycling_tips" }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(followingJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 8. locations_of_interest.json
+            zos.putNextEntry(ZipEntry("personal_information/information_about_you/locations_of_interest.json"))
+            val locationsJson = """
+                {
+                    "locations": [
+                        { "value": "Bologna" },
+                        { "value": "Firenze" }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(locationsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 9. other_categories_used_to_reach_you.json (must be completely ignored)
+            zos.putNextEntry(ZipEntry("ads_information/other_categories_used_to_reach_you.json"))
+            val noiseJson = """
+                {
+                    "categories": [
+                        { "value": "Facebook access (Android)" },
+                        { "value": "Wi-Fi access" }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(noiseJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
+
+        // 1. Ricerca
+        val ricerche = result.filter { it.category == "Ricerca" }
+        assertEquals(1, ricerche.size)
+        assertEquals("Gravel bike", ricerche.first().topic)
+
+        // 2. Profilo Cercato
+        val profili = result.filter { it.category == "Profilo Cercato" }
+        assertEquals(1, profili.size)
+        assertEquals("tadejpogacar", profili.first().topic)
+
+        // 3. Link Visitato (verifying that "Centro assistenza Instagram" was filtered out)
+        val linkVisitati = result.filter { it.category == "Link Visitato" }
+        assertEquals(1, linkVisitati.size)
+        assertEquals("Colnago V4Rs Recensione", linkVisitati.first().topic)
+
+        // 4. Inserzioni: Hashtag (verifying that "#" is cleaned and "perte" is filtered out)
+        val hashtags = result.filter { it.category == "Interesse (Hashtag)" }
+        assertEquals(1, hashtags.size)
+        assertEquals("ciclismo", hashtags.first().topic)
+
+        // 4b. Brand Visualizzato
+        val brandVisualizzati = result.filter { it.category == "Brand Visualizzato" }
+        assertEquals(1, brandVisualizzati.size)
+        assertEquals("Rapha Racing", brandVisualizzati.first().topic)
+
+        // 5. Brand Affine (verifying that SRL agency noise was discarded)
+        val brandAffini = result.filter { it.category == "Brand Affine" }
+        assertEquals(2, brandAffini.size)
+        assertTrue(brandAffini.any { it.topic == "Specialized Bicycles" })
+        assertTrue(brandAffini.any { it.topic == "Strava" })
+        assertTrue(brandAffini.none { it.topic.contains("S.R.L.") })
+
+        // 6. Post Salvato
+        val saved = result.filter { it.category == "Post Salvato" }
+        assertEquals(1, saved.size)
+        assertEquals("bikepacking_official", saved.first().topic)
+
+        // 7. Account Seguito
+        val following = result.filter { it.category == "Account Seguito" }
+        assertEquals(1, following.size)
+        assertEquals("cycling_tips", following.first().topic)
+
+        // 8. Luogo di Interesse
+        val luoghi = result.filter { it.category == "Luogo di Interesse" }
+        assertEquals(2, luoghi.size)
+        assertTrue(luoghi.any { it.topic == "Bologna" })
+        assertTrue(luoghi.any { it.topic == "Firenze" })
+
+        // 9. Ensure technical noise was completely ignored
+        assertTrue(result.none { it.topic.contains("Wi-Fi") || it.topic.contains("Facebook access") })
+    }
 }

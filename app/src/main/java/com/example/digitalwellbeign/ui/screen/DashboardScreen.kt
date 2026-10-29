@@ -288,7 +288,7 @@ fun DashboardScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "Interessi Estratti (Ordinamento A-Z):",
+                text = "Interessi ed Attività Estratte (per Rilevanza):",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -335,6 +335,18 @@ fun InterestItemCard(
     val dateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
     val formattedDate = dateFormatter.format(Date(item.extractedAt))
 
+    // Badge cromatici distinti per categoria per massimizzare la leggibilità della dashboard
+    val (badgeBgColor, badgeTextColor) = when (item.category) {
+        "Interesse (Hashtag)" -> Color(0xFFEDE7F6) to Color(0xFF5E35B1) // Viola
+        "Ricerca" -> Color(0xFFE3F2FD) to Color(0xFF1565C0) // Blu
+        "Profilo Cercato" -> Color(0xFFE0F2F1) to Color(0xFF00695C) // Teal / Verde acqua
+        "Link Visitato" -> Color(0xFFFFF3E0) to Color(0xFFE65100) // Ambra / Arancio
+        "Brand Affine", "Brand Visualizzato" -> Color(0xFFFCE4EC) to Color(0xFFC2185B) // Rosa / Magenta
+        "Post Salvato", "Account Seguito" -> Color(0xFFE8F5E9) to Color(0xFF2E7D32) // Verde
+        "Luogo di Interesse" -> Color(0xFFEEEEEE) to Color(0xFF616161) // Grigio
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -369,12 +381,13 @@ fun InterestItemCard(
 
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer
+                color = badgeBgColor
             ) {
                 Text(
                     text = item.category,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = badgeTextColor,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }

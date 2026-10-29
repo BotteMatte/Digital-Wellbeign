@@ -18,7 +18,30 @@ interface WellbeingDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertInterests(interests: List<UserInterestEntity>)
 
-    @Query("SELECT * FROM user_interests ORDER BY topic ASC")
+    /**
+     * Restituisce tutti gli interessi ordinati prioritariamente per categoria di rilevanza
+     * (es. Hashtag, Ricerche, Profili cercati, Link visitati, Brand affini prima di Luoghi di Interesse)
+     * e secondariamente in ordine alfabetico per topic.
+     */
+    @Query("""
+        SELECT * FROM user_interests 
+        ORDER BY 
+            CASE category
+                WHEN 'Interesse (Hashtag)' THEN 1
+                WHEN 'Ricerca' THEN 2
+                WHEN 'Profilo Cercato' THEN 3
+                WHEN 'Link Visitato' THEN 4
+                WHEN 'Brand Affine' THEN 5
+                WHEN 'Brand Visualizzato' THEN 6
+                WHEN 'Post Salvato' THEN 7
+                WHEN 'Account Seguito' THEN 8
+                WHEN 'your_topics' THEN 9
+                WHEN 'ads_interests' THEN 10
+                WHEN 'Luogo di Interesse' THEN 99
+                ELSE 50
+            END ASC,
+            topic ASC
+    """)
     fun getAllInterests(): Flow<List<UserInterestEntity>>
 
     @Query("DELETE FROM user_interests")
