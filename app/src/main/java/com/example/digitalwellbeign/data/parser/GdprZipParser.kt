@@ -18,10 +18,10 @@ import java.util.zip.ZipInputStream
 
 /**
  * Parser per archivi GDPR (es. file .zip esportati da Instagram / Meta).
- * Esegue lo streaming delle entry del file ZIP senza decomprimere l'intero archivio su disco,
- * analizza la struttura reale dei file JSON di Meta/Instagram (ricerche, link history,
- * hashtag inserzioni, brand affini, post salvati, following e luoghi), filtra il rumore tecnico
- * e corregge le sequenze testuali affette dal noto Mojibake.
+ * Esegue lo streaming delle entry del file ZIP senza decomprimere l'archivio su disco,
+ * analizza la struttura reale dei file JSON di Meta/Instagram, applica un layer di
+ * normalizzazione semantica e deduplicazione per cluster/prefissi, calcola la frequenza
+ * di rilevanza e ordina gli interessi mettendo al vertice quelli più forti per l'utente.
  */
 class GdprZipParser(private val contentResolver: ContentResolver) {
 
@@ -54,7 +54,7 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         )
 
         /**
-         * Hashtag generici o pubblicitari da scartare.
+         * Hashtag generici o pubblicitari da scartare sempre.
          */
         private val GENERIC_HASHTAGS = setOf(
             "adv", "ad", "perte", "foryou", "fyp", "viral", "reels", "reel", "post",
@@ -97,7 +97,32 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             "accesso a facebook",
             "accesso al dispositivo"
         )
+
+        /**
+         * Suffissi comuni da rimuovere per estrarre la forma base più pulita.
+         */
+        private val COMMON_SUFFIX_REGEX = Regex(
+            """(?:\s+|_|-)(?:official|italia|italy|it|world|club|life|love|prep|style|pics|photos|photography|racing|apparel|bicycles|bikes|bike)$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Set di suffissi comuni per la deduplicazione e accorpamento prefissi.
+         */
+        private val COMMON_SUFFIXES_SET = setOf(
+            "official", "italia", "italy", "it", "world", "club", "life", "love",
+            "prep", "style", "pics", "photos", "photography", "racing", "apparel",
+            "bicycles", "bikes", "bike"
+        )
     }
+
+    /**
+     * Rappresenta un'istanza grezza estratta dai file JSON prima della normalizzazione semantica.
+     */
+    private data class RawExtractedItem(
+        val category: String,
+        val rawTopic: String
+    )
 
     /**
      * Esegue il parsing in streaming dell'archivio ZIP indicato dall'[uri],
@@ -117,15 +142,15 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Esegue il parsing in streaming da un [InputStream] ZIP aperto,
-     * scorrendo le singole [ZipEntry] senza estrarre i file su disco.
+     * applicando la normalizzazione semantica e la deduplicazione per frequenza/rilevanza.
      */
     fun parseInterestsFromStream(inputStream: InputStream): List<UserInterestEntity> {
-        val extractedInterests = mutableListOf<UserInterestEntity>()
+        val rawItems = mutableListOf<RawExtractedItem>()
+        val now = System.currentTimeMillis()
 
         try {
             ZipInputStream(BufferedInputStream(inputStream)).use { zipStream ->
                 var entry: ZipEntry? = zipStream.nextEntry
-                val now = System.currentTimeMillis()
 
                 while (entry != null) {
                     if (isRelevantEntry(entry)) {
@@ -134,49 +159,42 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                             val jsonContent = readEntryContent(zipStream)
                             val jsonElement = JsonParser.parseString(jsonContent)
 
-                            val entryInterests: List<UserInterestEntity> = when {
+                            when {
                                 entryName.endsWith("word_or_phrase_searches.json") -> {
-                                    parseWordOrPhraseSearches(jsonElement, now)
+                                    parseWordOrPhraseSearches(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("profile_searches.json") -> {
-                                    parseProfileSearches(jsonElement, now)
+                                    parseProfileSearches(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("link_history.json") -> {
-                                    parseLinkHistory(jsonElement, now)
+                                    parseLinkHistory(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("ads_viewed.json") ||
                                         entryName.contains("posts_you_re_interested") ||
                                         entryName.contains("posts_you're_interested") -> {
-                                    parseAdsViewed(jsonElement, now)
+                                    parseAdsViewed(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("advertisers_using_your_activity_or_information.json") -> {
-                                    parseAdvertisers(jsonElement, now)
+                                    parseAdvertisers(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("saved_posts.json") -> {
-                                    parseSavedPosts(jsonElement, now)
+                                    parseSavedPosts(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("following.json") -> {
-                                    parseFollowing(jsonElement, now)
+                                    parseFollowing(jsonElement, rawItems)
                                 }
                                 entryName.endsWith("locations_of_interest.json") ||
                                         entryName.endsWith("profile_based_in.json") -> {
-                                    parseLocations(jsonElement, now)
+                                    parseLocations(jsonElement, rawItems)
                                 }
                                 else -> {
-                                    // Fallback per file standard (es. your_topics.json, ads_interests.json)
+                                    // Fallback per your_topics.json, ads_interests.json, ecc.
                                     val category = extractCategory(entry.name)
                                     val topics = mutableListOf<String>()
                                     extractTopics(jsonElement, category, topics)
-                                    topics.map { topic ->
-                                        UserInterestEntity(
-                                            category = category,
-                                            topic = topic,
-                                            extractedAt = now
-                                        )
-                                    }
+                                    topics.forEach { rawItems.add(RawExtractedItem(category, it)) }
                                 }
                             }
-                            extractedInterests.addAll(entryInterests)
                         } catch (_: Exception) {
                             // Ignora file JSON malformati o non analizzabili e continua con le altre entry
                         }
@@ -189,10 +207,214 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             // Gestione di stream ZIP corrotti o interrotti prematuramente
         }
 
-        // Deduplica per categoria e topic (case-insensitive) preservando l'ordine
-        return extractedInterests.distinctBy {
-            "${it.category.lowercase(Locale.ROOT)}:${it.topic.trim().lowercase(Locale.ROOT)}"
+        // --- LAYER DI NORMALIZZAZIONE E DEDUPLICAZIONE SEMANTICA PER FREQUENZA ---
+        return processAndDeduplicate(rawItems, now)
+    }
+
+    /**
+     * Normalizza un topic testuale mappandolo al cluster semantico canonico appropriato
+     * o ripulendolo da hashtag, emoji e suffissi ridondanti.
+     */
+    fun normalizeTopic(rawTopic: String, category: String): String? {
+        val fixed = fixMetaEncoding(rawTopic)
+        val cleaned = cleanRawString(fixed)
+        if (cleaned.length < 2 || cleaned.length > 150) return null
+        if (isTechnicalNoise(cleaned)) return null
+
+        val lowerClean = cleaned.lowercase(Locale.ROOT)
+        if (lowerClean in GENERIC_HASHTAGS || lowerClean == "perte" || lowerClean == "adv" || lowerClean == "ad") {
+            return null
         }
+
+        // Chiave normalizzata per il matching nei cluster
+        val key = lowerClean.replace(" ", "").replace("-", "").replace("'", "")
+
+        // 1. Strava
+        if (key in setOf("strava", "stravacycling", "stravaclub")) {
+            return "Strava"
+        }
+
+        // 2. Smart Trainer & Ciclismo Indoor (Magene/Elite)
+        if (key in setOf(
+                "magene", "magenet500", "wearemagenius", "biketrainer", "indoorcycling",
+                "smarttrainer", "zwift", "elitecycling", "wahoofitness"
+            )
+        ) {
+            return "Smart Trainer & Ciclismo Indoor (Magene/Elite)"
+        }
+
+        // 3. Gravel Bike
+        if (key in setOf("gravel", "gravelbike", "gravelcycling", "gravelbikes", "avona32", "gravelgrinder")) {
+            return "Gravel Bike"
+        }
+
+        // 4. Mountain Bike (MTB)
+        if (key in setOf("mtb", "mtblife", "mtblove", "mountainbike", "mountainbikes", "amflowbikes", "amflow")) {
+            return "Mountain Bike (MTB)"
+        }
+
+        // 5. Ciclismo su Strada
+        if (key in setOf(
+                "ciclismo", "cycling", "cyclinglife", "cyclingphotos", "cyclingpics",
+                "cyclingstyle", "cyclingkit", "cyclingadventure", "cyclingphotography",
+                "cyclinglifestyle", "roadcycling", "fromwhereiride", "velo", "vélo",
+                "cycle", "cyclist", "bici", "ciclista", "bikelife", "ciclismosustrada",
+                "bicidacorsa", "roadbike", "roadbikes"
+            )
+        ) {
+            return "Ciclismo su Strada"
+        }
+
+        // 6. Triathlon & Ironman
+        if (key in setOf("ironman", "ironmanprep", "ironmantri", "triathlon", "triathlete", "triathlonlife")) {
+            return "Triathlon & Ironman"
+        }
+
+        // 7. Calcio
+        if (key in setOf("calcio", "football", "seriea", "championsleague", "footballclub")) {
+            return "Calcio"
+        }
+
+        // 8. Endurance & Nutrizione Sportiva
+        if (key in setOf("endurance", "4e", "4endurance", "beyourbestyou", "nutrizionesportiva", "sportsnutrition")) {
+            return "Endurance & Nutrizione Sportiva"
+        }
+
+        // Pulizia suffissi comuni (es. Decathlon Italia -> Decathlon, Rapha Racing -> Rapha)
+        val withoutSuffix = cleaned.replace(COMMON_SUFFIX_REGEX, "").trim()
+        val finalCandidate = if (withoutSuffix.length >= 2) withoutSuffix else cleaned
+
+        return toTitleCase(finalCandidate)
+    }
+
+    /**
+     * Raggruppa i topic per categoria, applica la deduplicazione per prefisso/contenimento,
+     * calcola la frequenza di occorrenza e restituisce le entità ordinate per rilevanza decrescente.
+     */
+    private fun processAndDeduplicate(
+        rawItems: List<RawExtractedItem>,
+        now: Long
+    ): List<UserInterestEntity> {
+        // 1. Raggruppa e conta le occorrenze per (categoria, topic normalizzato)
+        val normalizedByCat = mutableMapOf<String, MutableMap<String, Int>>()
+
+        for (item in rawItems) {
+            val norm = normalizeTopic(item.rawTopic, item.category) ?: continue
+            val catMap = normalizedByCat.getOrPut(item.category) { mutableMapOf() }
+            catMap[norm] = (catMap[norm] ?: 0) + 1
+        }
+
+        // 2. Accorpamento per prefisso/contenimento (es. "Magene" e "MageneT500", "Decathlon" e "Decathlon Store")
+        val finalEntities = mutableListOf<UserInterestEntity>()
+
+        for ((category, countMap) in normalizedByCat) {
+            val sortedKeys = countMap.keys.sortedBy { it.length } // Più corti prima come base
+            val merged = mutableMapOf<String, Int>()
+
+            for (key in sortedKeys) {
+                val count = countMap[key] ?: 0
+                val existingBase = merged.keys.firstOrNull { base ->
+                    if (base.equals(key, ignoreCase = true)) {
+                        true
+                    } else if (base.length >= 3 && key.length > base.length && key.startsWith(base, ignoreCase = true)) {
+                        val remainder = key.substring(base.length).trim().lowercase(Locale.ROOT)
+                        remainder.isEmpty() ||
+                                key[base.length] == ' ' ||
+                                key[base.length] == '_' ||
+                                key[base.length] == '-' ||
+                                remainder.all { it.isDigit() } ||
+                                remainder in COMMON_SUFFIXES_SET ||
+                                (remainder.startsWith("t") && remainder.substring(1).all { it.isDigit() })
+                    } else {
+                        false
+                    }
+                }
+                if (existingBase != null) {
+                    merged[existingBase] = (merged[existingBase] ?: 0) + count
+                } else {
+                    merged[key] = count
+                }
+            }
+
+            // Ordina per frequenza (occorrenze) decrescente
+            var categoryItems = merged.entries.sortedByDescending { it.value }
+
+            // Limiti specifici per categoria
+            categoryItems = when (category) {
+                "Brand Visualizzato", "Brand Affine" -> categoryItems.take(30)
+                "Luogo di Interesse" -> categoryItems.take(8)
+                else -> categoryItems
+            }
+
+            for (entry in categoryItems) {
+                val count = entry.value
+                // Assegna extractedAt proporzionale al count per riflettere la rilevanza anche in Room
+                finalEntities.add(
+                    UserInterestEntity(
+                        category = category,
+                        topic = entry.key,
+                        extractedAt = now + (count * 1000L)
+                    )
+                )
+            }
+        }
+
+        // Ordina prioritariamente per importanza della categoria e poi per frequenza decrescente
+        return finalEntities.sortedWith(
+            compareBy<UserInterestEntity> { getCategoryPriority(it.category) }
+                .thenByDescending { it.extractedAt }
+                .thenBy { it.topic }
+        )
+    }
+
+    /**
+     * Priorità d'ordine delle categorie da visualizzare in UI.
+     */
+    private fun getCategoryPriority(category: String): Int = when (category) {
+        "Interesse (Hashtag)" -> 1
+        "Ricerca" -> 2
+        "Profilo Cercato" -> 3
+        "Link Visitato" -> 4
+        "Brand Affine" -> 5
+        "Brand Visualizzato" -> 6
+        "Post Salvato" -> 7
+        "Account Seguito" -> 8
+        "your_topics" -> 9
+        "ads_interests" -> 10
+        "Luogo di Interesse" -> 99
+        else -> 50
+    }
+
+    /**
+     * Rimuove #, @, emoji e caratteri speciali non alfanumerici.
+     */
+    private fun cleanRawString(input: String): String {
+        var s = input.trim()
+        while (s.startsWith("#") || s.startsWith("@")) {
+            s = s.substring(1).trim()
+        }
+        val sb = StringBuilder()
+        for (ch in s) {
+            if (ch.isLetterOrDigit() || ch == ' ' || ch == '-' || ch == '\'' || ch == '&' || ch == '/' || ch == '(' || ch == ')') {
+                sb.append(ch)
+            } else if (ch == '_' || ch == '.') {
+                sb.append(' ')
+            }
+        }
+        return sb.toString().replace(Regex("""\s+"""), " ").trim()
+    }
+
+    /**
+     * Converte una stringa in Title Case elegante.
+     */
+    private fun toTitleCase(input: String): String {
+        return input.split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.lowercase(Locale.ROOT).replaceFirstChar {
+                    if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString()
+                }
+            }
     }
 
     /**
@@ -219,12 +441,10 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * 1. Ricerche testuali recenti: searches_keyword -> string_map_data -> Search -> value.
-     * Categoria = "Ricerca"
      */
-    private fun parseWordOrPhraseSearches(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
-        val rootObj = if (root.isJsonObject) root.asJsonObject else return results
-        val searches = rootObj.getAsJsonArray("searches_keyword") ?: return results
+    private fun parseWordOrPhraseSearches(root: JsonElement, results: MutableList<RawExtractedItem>) {
+        val rootObj = if (root.isJsonObject) root.asJsonObject else return
+        val searches = rootObj.getAsJsonArray("searches_keyword") ?: return
 
         for (item in searches) {
             if (!item.isJsonObject) continue
@@ -235,25 +455,19 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                         if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
                     }
                     if (rawValue != null) {
-                        val fixed = fixMetaEncoding(rawValue).trim()
-                        if (isValidString(fixed) && !isTechnicalNoise(fixed)) {
-                            results.add(UserInterestEntity(category = "Ricerca", topic = fixed, extractedAt = now))
-                        }
+                        results.add(RawExtractedItem("Ricerca", rawValue))
                     }
                 }
             }
         }
-        return results
     }
 
     /**
      * 2. Ricerche di profili recenti: searches_user -> title.
-     * Categoria = "Profilo Cercato"
      */
-    private fun parseProfileSearches(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
-        val rootObj = if (root.isJsonObject) root.asJsonObject else return results
-        val searches = rootObj.getAsJsonArray("searches_user") ?: return results
+    private fun parseProfileSearches(root: JsonElement, results: MutableList<RawExtractedItem>) {
+        val rootObj = if (root.isJsonObject) root.asJsonObject else return
+        val searches = rootObj.getAsJsonArray("searches_user") ?: return
 
         for (item in searches) {
             if (!item.isJsonObject) continue
@@ -261,28 +475,22 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
             }
             if (rawTitle != null) {
-                val fixed = fixMetaEncoding(rawTitle).trim()
-                if (isValidString(fixed) && !isTechnicalNoise(fixed)) {
-                    results.add(UserInterestEntity(category = "Profilo Cercato", topic = fixed, extractedAt = now))
-                }
+                results.add(RawExtractedItem("Profilo Cercato", rawTitle))
             }
         }
-        return results
     }
 
     /**
      * 3. Cronologia link visitati: array con label_values -> "Titolo della pagina del sito web che hai visitato".
-     * Categoria = "Link Visitato"
      */
-    private fun parseLinkHistory(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
+    private fun parseLinkHistory(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
             root.isJsonArray -> root.asJsonArray
             root.isJsonObject -> {
                 root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
             }
             else -> null
-        } ?: return results
+        } ?: return
 
         for (item in array) {
             if (!item.isJsonObject) continue
@@ -299,29 +507,24 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                         if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
                     }
                     if (rawValue != null) {
-                        val fixed = fixMetaEncoding(rawValue).trim()
-                        if (isValidString(fixed) && !isTechnicalNoise(fixed)) {
-                            results.add(UserInterestEntity(category = "Link Visitato", topic = fixed, extractedAt = now))
-                        }
+                        results.add(RawExtractedItem("Link Visitato", rawValue))
                     }
                 }
             }
         }
-        return results
     }
 
     /**
-     * 4. Inserzioni visualizzate: label_values -> blocco "Hashtag" (Interesse Hashtag) e blocco "Titolare" (Brand Visualizzato).
+     * 4. Inserzioni visualizzate: label_values -> blocco "Hashtag" e blocco "Titolare".
      */
-    private fun parseAdsViewed(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
+    private fun parseAdsViewed(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
             root.isJsonArray -> root.asJsonArray
             root.isJsonObject -> {
                 root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
             }
             else -> null
-        } ?: return results
+        } ?: return
 
         for (item in array) {
             if (!item.isJsonObject) continue
@@ -337,23 +540,16 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 if (title.equals("Hashtag", ignoreCase = true)) {
                     val names = extractNamesFromDict(blockObj)
                     for (rawName in names) {
-                        val clean = fixMetaEncoding(rawName).trim().removePrefix("#").trim()
-                        if (clean.lowercase(Locale.ROOT) !in GENERIC_HASHTAGS && isValidString(clean) && !isTechnicalNoise(clean)) {
-                            results.add(UserInterestEntity(category = "Interesse (Hashtag)", topic = clean, extractedAt = now))
-                        }
+                        results.add(RawExtractedItem("Interesse (Hashtag)", rawName))
                     }
                 } else if (title.equals("Titolare", ignoreCase = true)) {
                     val names = extractNamesFromDict(blockObj)
                     for (rawName in names) {
-                        val clean = fixMetaEncoding(rawName).trim()
-                        if (isValidString(clean) && !isTechnicalNoise(clean)) {
-                            results.add(UserInterestEntity(category = "Brand Visualizzato", topic = clean, extractedAt = now))
-                        }
+                        results.add(RawExtractedItem("Brand Visualizzato", rawName))
                     }
                 }
             }
         }
-        return results
     }
 
     /**
@@ -391,9 +587,8 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * 5. Brand e inserzionisti affini: label_values -> array vec -> "value".
-     * Categoria = "Brand Affine" (filtrati per affinità e pulizia da agenzie di marketing generiche).
      */
-    private fun parseAdvertisers(root: JsonElement, now: Long): List<UserInterestEntity> {
+    private fun parseAdvertisers(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val candidates = mutableListOf<String>()
 
         fun extractVecValues(el: JsonElement) {
@@ -432,9 +627,9 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         for (raw in candidates) {
             val fixed = fixMetaEncoding(raw).trim()
             if (!isValidString(fixed) || isTechnicalNoise(fixed)) continue
-            // Esclude rumore e agenzie di marketing
+            // Esclude agenzie di marketing
             if (AGENCY_EXCLUSION_REGEX.containsMatchIn(fixed)) continue
-            // Esclude caratteri non latini (es. arabo, cirillico, ideogrammi)
+            // Esclude caratteri non latini
             if (fixed.any { it.code > 591 }) continue
 
             if (BRAND_AFFINE_REGEX.containsMatchIn(fixed)) {
@@ -444,26 +639,22 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             }
         }
 
-        // Priorità ai brand con keyword affini; completa con i brand puliti fino a un massimo di 30
+        // Priorità ai brand affini; completa con brand puliti fino a 30
         val selected = (affinityBrands + cleanBrands).distinctBy { it.lowercase(Locale.ROOT) }.take(30)
-        return selected.map {
-            UserInterestEntity(category = "Brand Affine", topic = it, extractedAt = now)
-        }
+        selected.forEach { results.add(RawExtractedItem("Brand Affine", it)) }
     }
 
     /**
      * 6. Post salvati: estrae autori / titoli dei post salvati.
-     * Categoria = "Post Salvato"
      */
-    private fun parseSavedPosts(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
+    private fun parseSavedPosts(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
             root.isJsonArray -> root.asJsonArray
             root.isJsonObject -> {
                 root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
             }
             else -> null
-        } ?: return results
+        } ?: return
 
         for (item in array.take(30)) {
             if (!item.isJsonObject) continue
@@ -472,21 +663,15 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
             }
             if (title != null) {
-                val fixed = fixMetaEncoding(title).trim()
-                if (isValidString(fixed) && !isTechnicalNoise(fixed)) {
-                    results.add(UserInterestEntity(category = "Post Salvato", topic = fixed, extractedAt = now))
-                }
+                results.add(RawExtractedItem("Post Salvato", title))
             }
         }
-        return results
     }
 
     /**
      * 7. Account seguiti: estrae i profili seguiti (relationships_following -> title).
-     * Categoria = "Account Seguito"
      */
-    private fun parseFollowing(root: JsonElement, now: Long): List<UserInterestEntity> {
-        val results = mutableListOf<UserInterestEntity>()
+    private fun parseFollowing(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
             root.isJsonArray -> root.asJsonArray
             root.isJsonObject -> {
@@ -494,7 +679,7 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                     ?: root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
             }
             else -> null
-        } ?: return results
+        } ?: return
 
         for (item in array.take(30)) {
             if (!item.isJsonObject) continue
@@ -511,33 +696,22 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 }
             }
             if (profile != null) {
-                val fixed = fixMetaEncoding(profile).trim()
-                if (isValidString(fixed) && !isTechnicalNoise(fixed)) {
-                    results.add(UserInterestEntity(category = "Account Seguito", topic = fixed, extractedAt = now))
-                }
+                results.add(RawExtractedItem("Account Seguito", profile))
             }
         }
-        return results
     }
 
     /**
-     * 8. Luoghi e città: limita al massimo a 5-8 località per non intasare la lista.
-     * Categoria = "Luogo di Interesse"
+     * 8. Luoghi e città.
      */
-    private fun parseLocations(root: JsonElement, now: Long): List<UserInterestEntity> {
+    private fun parseLocations(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val extracted = mutableListOf<String>()
         extractTopics(root, "locations", extracted)
-        return extracted
-            .map { fixMetaEncoding(it).trim() }
-            .filter { isValidString(it) && !isTechnicalNoise(it) }
-            .distinctBy { it.lowercase(Locale.ROOT) }
-            .take(8)
-            .map { UserInterestEntity(category = "Luogo di Interesse", topic = it, extractedAt = now) }
+        extracted.forEach { results.add(RawExtractedItem("Luogo di Interesse", it)) }
     }
 
     /**
      * Estrae la categoria dal percorso dell'entry, usando il nome del file JSON senza estensione.
-     * Gestisce separatori di percorso sia Unix (/) che Windows (\).
      */
     private fun extractCategory(entryName: String): String {
         val fileName = entryName.substringAfterLast('/').substringAfterLast('\\')
@@ -670,11 +844,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Corregge il noto problema di Mojibake presente negli export dati di Meta/Instagram.
-     * Negli export Meta, le sequenze UTF-8 sono state spesso scritte interpretando i singoli byte
-     * come caratteri ISO-8859-1 (es. "CaffÃ¨" al posto di "Caffè").
-     * Questa funzione riconverte la stringa nei byte originali ISO-8859-1 e li decodifica in UTF-8.
-     * Se la stringa non contiene sequenze malformate o include già caratteri fuori dall'intervallo Latin-1,
-     * viene restituita inalterata.
      */
     fun fixMetaEncoding(input: String): String {
         if (input.isEmpty() || input.any { it.code > 255 }) {

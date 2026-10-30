@@ -129,20 +129,20 @@ class GdprZipParserTest {
         // Verify categories
         val yourTopics = result.filter { it.category == "your_topics" }
         assertEquals(2, yourTopics.size)
-        assertTrue(yourTopics.any { it.topic == "Specialty coffee and coffee culture" })
-        assertTrue(yourTopics.any { it.topic == "Interior design" })
+        assertTrue(yourTopics.any { it.topic == "Specialty Coffee And Coffee Culture" })
+        assertTrue(yourTopics.any { it.topic == "Interior Design" })
 
         // Verify ads_interests with mojibake fix
         val adsInterests = result.filter { it.category == "ads_interests" }
         assertEquals(2, adsInterests.size)
-        assertTrue(adsInterests.any { it.topic == "Caffè e pasticceria" })
+        assertTrue(adsInterests.any { it.topic == "Caffè E Pasticceria" })
         assertTrue(adsInterests.any { it.topic == "Technology" })
 
         // Verify recommended_topics deduplication
         val recommended = result.filter { it.category == "recommended_topics" }
         assertEquals(2, recommended.size) // "Technology" and "Rock music", duplicate "technology" removed
         assertTrue(recommended.any { it.topic.equals("Technology", ignoreCase = true) })
-        assertTrue(recommended.any { it.topic == "Rock music" })
+        assertTrue(recommended.any { it.topic == "Rock Music" })
 
         // Verify irrelevant file was ignored
         assertTrue(result.none { it.category == "chats" })
@@ -162,25 +162,25 @@ class GdprZipParserTest {
             // Verify your_topics
             val yourTopics = result.filter { it.category == "your_topics" }
             assertEquals(10, yourTopics.size)
-            assertTrue(yourTopics.any { it.topic == "Mountain bike" })
-            assertTrue(yourTopics.any { it.topic == "Ciclismo su strada" })
-            assertTrue(yourTopics.any { it.topic == "Intelligenza artificiale" })
-            assertTrue(yourTopics.any { it.topic == "Fotografia paesaggistica" })
-            assertTrue(yourTopics.any { it.topic == "Città da visitare" }) // Mojibake decoded properly
-            assertTrue(yourTopics.any { it.topic == "Sviluppo software" })
-            assertTrue(yourTopics.any { it.topic == "Cucina italiana" })
-            assertTrue(yourTopics.any { it.topic == "Viaggi e natura" })
-            assertTrue(yourTopics.any { it.topic == "Cinema e serie TV" })
-            assertTrue(yourTopics.any { it.topic == "Musica indie rock" })
+            assertTrue(yourTopics.any { it.topic == "Mountain Bike (MTB)" })
+            assertTrue(yourTopics.any { it.topic == "Ciclismo su Strada" })
+            assertTrue(yourTopics.any { it.topic == "Intelligenza Artificiale" })
+            assertTrue(yourTopics.any { it.topic == "Fotografia Paesaggistica" })
+            assertTrue(yourTopics.any { it.topic == "Città Da Visitare" }) // Mojibake decoded properly
+            assertTrue(yourTopics.any { it.topic == "Sviluppo Software" })
+            assertTrue(yourTopics.any { it.topic == "Cucina Italiana" })
+            assertTrue(yourTopics.any { it.topic == "Viaggi E Natura" })
+            assertTrue(yourTopics.any { it.topic == "Cinema E Serie Tv" })
+            assertTrue(yourTopics.any { it.topic == "Musica Indie Rock" })
 
             // Verify ads_interests
             val adsInterests = result.filter { it.category == "ads_interests" }
             assertEquals(5, adsInterests.size)
-            assertTrue(adsInterests.any { it.topic == "E-commerce e shopping" })
-            assertTrue(adsInterests.any { it.topic == "Fitness e benessere" })
-            assertTrue(adsInterests.any { it.topic == "Gadget e smartphone" })
-            assertTrue(adsInterests.any { it.topic == "Scarpe da running" })
-            assertTrue(adsInterests.any { it.topic == "Caffè di specialità" }) // Mojibake decoded properly
+            assertTrue(adsInterests.any { it.topic == "E-commerce E Shopping" })
+            assertTrue(adsInterests.any { it.topic == "Fitness E Benessere" })
+            assertTrue(adsInterests.any { it.topic == "Gadget E Smartphone" })
+            assertTrue(adsInterests.any { it.topic == "Scarpe Da Running" })
+            assertTrue(adsInterests.any { it.topic == "Caffè Di Specialità" }) // Mojibake decoded properly
 
             // Verify total
             assertEquals(15, result.size)
@@ -361,44 +361,44 @@ class GdprZipParserTest {
         // 1. Ricerca
         val ricerche = result.filter { it.category == "Ricerca" }
         assertEquals(1, ricerche.size)
-        assertEquals("Gravel bike", ricerche.first().topic)
+        assertEquals("Gravel Bike", ricerche.first().topic)
 
         // 2. Profilo Cercato
         val profili = result.filter { it.category == "Profilo Cercato" }
         assertEquals(1, profili.size)
-        assertEquals("tadejpogacar", profili.first().topic)
+        assertEquals("Tadejpogacar", profili.first().topic)
 
         // 3. Link Visitato (verifying that "Centro assistenza Instagram" was filtered out)
         val linkVisitati = result.filter { it.category == "Link Visitato" }
         assertEquals(1, linkVisitati.size)
-        assertEquals("Colnago V4Rs Recensione", linkVisitati.first().topic)
+        assertEquals("Colnago V4rs Recensione", linkVisitati.first().topic)
 
-        // 4. Inserzioni: Hashtag (verifying that "#" is cleaned and "perte" is filtered out)
+        // 4. Inserzioni: Hashtag (verifying that "#" is cleaned, mapped to cluster, and "perte" is filtered out)
         val hashtags = result.filter { it.category == "Interesse (Hashtag)" }
         assertEquals(1, hashtags.size)
-        assertEquals("ciclismo", hashtags.first().topic)
+        assertEquals("Ciclismo su Strada", hashtags.first().topic)
 
-        // 4b. Brand Visualizzato
+        // 4b. Brand Visualizzato (suffix "Racing" removed)
         val brandVisualizzati = result.filter { it.category == "Brand Visualizzato" }
         assertEquals(1, brandVisualizzati.size)
-        assertEquals("Rapha Racing", brandVisualizzati.first().topic)
+        assertEquals("Rapha", brandVisualizzati.first().topic)
 
-        // 5. Brand Affine (verifying that SRL agency noise was discarded)
+        // 5. Brand Affine (verifying that SRL agency noise was discarded and suffixes cleaned)
         val brandAffini = result.filter { it.category == "Brand Affine" }
         assertEquals(2, brandAffini.size)
-        assertTrue(brandAffini.any { it.topic == "Specialized Bicycles" })
+        assertTrue(brandAffini.any { it.topic == "Specialized" })
         assertTrue(brandAffini.any { it.topic == "Strava" })
         assertTrue(brandAffini.none { it.topic.contains("S.R.L.") })
 
         // 6. Post Salvato
         val saved = result.filter { it.category == "Post Salvato" }
         assertEquals(1, saved.size)
-        assertEquals("bikepacking_official", saved.first().topic)
+        assertEquals("Bikepacking", saved.first().topic)
 
         // 7. Account Seguito
         val following = result.filter { it.category == "Account Seguito" }
         assertEquals(1, following.size)
-        assertEquals("cycling_tips", following.first().topic)
+        assertEquals("Cycling Tips", following.first().topic)
 
         // 8. Luogo di Interesse
         val luoghi = result.filter { it.category == "Luogo di Interesse" }
@@ -408,5 +408,110 @@ class GdprZipParserTest {
 
         // 9. Ensure technical noise was completely ignored
         assertTrue(result.none { it.topic.contains("Wi-Fi") || it.topic.contains("Facebook access") })
+    }
+
+    @Test
+    fun testNormalizeTopic_clusters() {
+        // Mountain Bike (MTB)
+        assertEquals("Mountain Bike (MTB)", parser.normalizeTopic("mtb", "Hashtag"))
+        assertEquals("Mountain Bike (MTB)", parser.normalizeTopic("mtblife", "Hashtag"))
+        assertEquals("Mountain Bike (MTB)", parser.normalizeTopic("mtblove", "Hashtag"))
+        assertEquals("Mountain Bike (MTB)", parser.normalizeTopic("mountainbike", "Hashtag"))
+        assertEquals("Mountain Bike (MTB)", parser.normalizeTopic("amflowbikes", "Hashtag"))
+
+        // Ciclismo su Strada
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("ciclismo", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("cycling", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("cyclinglife", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("cyclingkit", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("bici", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("ciclista", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("roadcycling", "Hashtag"))
+        assertEquals("Ciclismo su Strada", parser.normalizeTopic("fromwhereiride", "Hashtag"))
+
+        // Gravel Bike
+        assertEquals("Gravel Bike", parser.normalizeTopic("gravel", "Hashtag"))
+        assertEquals("Gravel Bike", parser.normalizeTopic("gravelbike", "Hashtag"))
+        assertEquals("Gravel Bike", parser.normalizeTopic("gravelcycling", "Hashtag"))
+        assertEquals("Gravel Bike", parser.normalizeTopic("avona32", "Hashtag"))
+
+        // Strava
+        assertEquals("Strava", parser.normalizeTopic("strava", "Hashtag"))
+        assertEquals("Strava", parser.normalizeTopic("stravacycling", "Hashtag"))
+
+        // Smart Trainer & Ciclismo Indoor (Magene/Elite)
+        assertEquals("Smart Trainer & Ciclismo Indoor (Magene/Elite)", parser.normalizeTopic("magene", "Hashtag"))
+        assertEquals("Smart Trainer & Ciclismo Indoor (Magene/Elite)", parser.normalizeTopic("magenet500", "Hashtag"))
+        assertEquals("Smart Trainer & Ciclismo Indoor (Magene/Elite)", parser.normalizeTopic("wearemagenius", "Hashtag"))
+        assertEquals("Smart Trainer & Ciclismo Indoor (Magene/Elite)", parser.normalizeTopic("biketrainer", "Hashtag"))
+
+        // Triathlon & Ironman
+        assertEquals("Triathlon & Ironman", parser.normalizeTopic("ironman", "Hashtag"))
+        assertEquals("Triathlon & Ironman", parser.normalizeTopic("ironmanprep", "Hashtag"))
+        assertEquals("Triathlon & Ironman", parser.normalizeTopic("ironmantri", "Hashtag"))
+        assertEquals("Triathlon & Ironman", parser.normalizeTopic("triathlon", "Hashtag"))
+
+        // Calcio
+        assertEquals("Calcio", parser.normalizeTopic("calcio", "Hashtag"))
+        assertEquals("Calcio", parser.normalizeTopic("football", "Hashtag"))
+        // Scarta perte / generic
+        assertEquals(null, parser.normalizeTopic("perte", "Hashtag"))
+        assertEquals(null, parser.normalizeTopic("#adv", "Hashtag"))
+
+        // Endurance & Nutrizione Sportiva
+        assertEquals("Endurance & Nutrizione Sportiva", parser.normalizeTopic("endurance", "Hashtag"))
+        assertEquals("Endurance & Nutrizione Sportiva", parser.normalizeTopic("4e", "Hashtag"))
+        assertEquals("Endurance & Nutrizione Sportiva", parser.normalizeTopic("4endurance", "Hashtag"))
+        assertEquals("Endurance & Nutrizione Sportiva", parser.normalizeTopic("beyourbestyou", "Hashtag"))
+
+        // Pulizia suffissi generici (official, italia, ecc.)
+        assertEquals("Decathlon", parser.normalizeTopic("Decathlon Italia", "Brand"))
+        assertEquals("Rapha", parser.normalizeTopic("Rapha Racing", "Brand"))
+    }
+
+    @Test
+    fun testFrequencyOrderingAndPrefixDeduplication() {
+        val zipBytesOut = ByteArrayOutputStream()
+        ZipOutputStream(zipBytesOut).use { zos ->
+            zos.putNextEntry(ZipEntry("logged_information/recent_searches/word_or_phrase_searches.json"))
+            val searchesJson = """
+                {
+                    "searches_keyword": [
+                        { "string_map_data": { "Search": { "value": "mtb" } } },
+                        { "string_map_data": { "Search": { "value": "mtblove" } } },
+                        { "string_map_data": { "Search": { "value": "mtblife" } } },
+                        { "string_map_data": { "Search": { "value": "Gravel bike" } } },
+                        { "string_map_data": { "Search": { "value": "Decathlon" } } },
+                        { "string_map_data": { "Search": { "value": "Decathlon Italia" } } }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(searchesJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
+        val searches = result.filter { it.category == "Ricerca" }
+
+        // 1. Verifichiamo che i 3 elementi MTB siano confluiti tutti in un'unica entità
+        val mtbItem = searches.firstOrNull { it.topic == "Mountain Bike (MTB)" }
+        assertTrue(mtbItem != null)
+
+        // 2. Verifichiamo che Decathlon e Decathlon Italia siano stati accorpati sotto "Decathlon"
+        val decathlonItem = searches.firstOrNull { it.topic == "Decathlon" }
+        assertTrue(decathlonItem != null)
+        assertTrue(searches.none { it.topic == "Decathlon Italia" })
+
+        // 3. Verifichiamo che l'elemento più frequente (MTB con 3 occorrenze) abbia extractedAt maggiore di Decathlon (2) e Gravel (1)
+        val gravelItem = searches.firstOrNull { it.topic == "Gravel Bike" }
+        assertTrue(gravelItem != null)
+
+        assertTrue(mtbItem!!.extractedAt > decathlonItem!!.extractedAt)
+        assertTrue(decathlonItem.extractedAt > gravelItem!!.extractedAt)
+
+        // Poiché i risultati sono ordinati per extractedAt decrescente, MTB deve essere il primo
+        assertEquals("Mountain Bike (MTB)", searches[0].topic)
+        assertEquals("Decathlon", searches[1].topic)
+        assertEquals("Gravel Bike", searches[2].topic)
     }
 }
