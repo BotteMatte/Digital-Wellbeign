@@ -1,11 +1,16 @@
 package com.example.digitalwellbeign.ui.viewmodel
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
+import com.example.digitalwellbeign.data.telemetry.ActiveSessionTracker
+import com.example.digitalwellbeign.data.telemetry.UsageMonitorService
+import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +29,13 @@ sealed interface ImportUiState {
 }
 
 /**
- * ViewModel principale responsabile della gestione dello stato della dashboard
- * e dell'interazione con il WellbeingRepository.
+ * ViewModel principale responsabile della gestione dello stato della dashboard,
+ * dell'interazione con il WellbeingRepository e del controllo del modulo di telemetria.
  */
-class MainViewModel(private val repository: WellbeingRepository) : ViewModel() {
+class MainViewModel(
+    private val repository: WellbeingRepository,
+    private val usageStatsHelper: UsageStatsHelper? = null
+) : ViewModel() {
 
     /**
      * StateFlow contenente l'elenco aggiornato in tempo reale degli interessi dell'utente.
@@ -44,6 +52,73 @@ class MainViewModel(private val repository: WellbeingRepository) : ViewModel() {
      * Stato reattivo dell'operazione di importazione dell'archivio ZIP.
      */
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
+
+    // --- Fase 3: Telemetria e Sessioni di Utilizzo ---
+
+    private val _hasUsagePermission = MutableStateFlow(false)
+    /**
+     * Indica se l'utente ha concesso l'accesso ai dati di utilizzo (UsageStatsManager).
+     */
+    val hasUsagePermission: StateFlow<Boolean> = _hasUsagePermission.asStateFlow()
+
+    /**
+     * Stato di esecuzione del Foreground Service di monitoraggio.
+     */
+    val isServiceRunning: StateFlow<Boolean> = ActiveSessionTracker.isServiceRunning
+
+    /**
+     * Package dell'applicazione attualmente aperta in primo piano se monitorata, null altrimenti.
+     */
+    val activePackage: StateFlow<String?> = ActiveSessionTracker.activePackage
+
+    /**
+     * Secondi trascorsi dall'avvio della sessione social attualmente in corso.
+     */
+    val activeSessionDurationSec: StateFlow<Long> = ActiveSessionTracker.activeSessionDurationSec
+
+    /**
+     * Flusso reattivo con tutte le sessioni registrate nel database Room.
+     */
+    val sessions: StateFlow<List<SessionMetricEntity>> = repository.getAllSessions()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    init {
+        refreshPermissions()
+    }
+
+    /**
+     * Verifica e aggiorna lo stato dei permessi di utilizzo.
+     */
+    fun refreshPermissions() {
+        _hasUsagePermission.value = usageStatsHelper?.hasUsageStatsPermission() ?: false
+    }
+
+    /**
+     * Avvia il Foreground Service di monitoraggio in tempo reale.
+     */
+    fun startMonitoringService(context: Context) {
+        UsageMonitorService.start(context)
+    }
+
+    /**
+     * Interrompe il Foreground Service di monitoraggio.
+     */
+    fun stopMonitoringService(context: Context) {
+        UsageMonitorService.stop(context)
+    }
+
+    /**
+     * Cancella lo storico delle sessioni salvate nel database.
+     */
+    fun clearSessions() {
+        viewModelScope.launch {
+            repository.clearAllSessions()
+        }
+    }
 
     /**
      * Avvia in una coroutine l'importazione dell'archivio GDPR (.zip) dall'[uri] fornito.
@@ -95,15 +170,19 @@ class MainViewModel(private val repository: WellbeingRepository) : ViewModel() {
     }
 
     /**
-     * Factory personalizzata per iniettare l'istanza del WellbeingRepository nel MainViewModel.
+     * Factory personalizzata per iniettare l'istanza del WellbeingRepository e dell'UsageStatsHelper nel MainViewModel.
      */
-    class Factory(private val repository: WellbeingRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: WellbeingRepository,
+        private val usageStatsHelper: UsageStatsHelper? = null
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
-                return MainViewModel(repository) as T
+                return MainViewModel(repository, usageStatsHelper) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }
 }
+

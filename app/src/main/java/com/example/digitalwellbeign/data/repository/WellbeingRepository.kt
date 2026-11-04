@@ -1,6 +1,7 @@
 package com.example.digitalwellbeign.data.repository
 
 import android.net.Uri
+import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.local.WellbeingDao
 import com.example.digitalwellbeign.data.parser.GdprZipParser
@@ -43,5 +44,35 @@ class WellbeingRepository(
         val extractedInterests = parser.parseInterestsFromZip(uri)
         dao.insertInterests(extractedInterests)
         return extractedInterests.size
+    }
+
+    // --- Session Metrics ---
+
+    /**
+     * Inserisce una nuova sessione di utilizzo e restituisce l'id generato da Room.
+     */
+    suspend fun insertSession(session: SessionMetricEntity): Long {
+        return dao.insertSession(session)
+    }
+
+    /**
+     * Chiude una sessione impostando il timestamp di fine e l'eventuale flag di scrolling passivo.
+     */
+    suspend fun closeSession(sessionId: Long, endTime: Long, isPassive: Boolean = false) {
+        dao.closeSession(sessionId, endTime, isPassive)
+    }
+
+    /**
+     * Flusso reattivo con tutte le sessioni ordinate dalla più recente.
+     */
+    fun getAllSessions(): Flow<List<SessionMetricEntity>> {
+        return dao.getAllSessions()
+    }
+
+    /**
+     * Elimina tutte le sessioni salvate nel database.
+     */
+    suspend fun clearAllSessions() {
+        dao.clearAllSessions()
     }
 }

@@ -50,6 +50,18 @@ interface WellbeingDao {
     // --- Session Metrics ---
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSession(session: SessionMetricEntity): Long
+
+    @Query("UPDATE session_metrics SET endTime = :endTime, isPassiveScrolling = :isPassive WHERE id = :sessionId")
+    suspend fun closeSession(sessionId: Long, endTime: Long, isPassive: Boolean = false)
+
+    @Query("SELECT * FROM session_metrics ORDER BY startTime DESC")
+    fun getAllSessions(): Flow<List<SessionMetricEntity>>
+
+    @Query("DELETE FROM session_metrics")
+    suspend fun clearAllSessions()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSessionMetric(metric: SessionMetricEntity): Long
 
     @Update

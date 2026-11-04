@@ -1,0 +1,219 @@
+package com.example.digitalwellbeign.data.telemetry
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import com.example.digitalwellbeign.MainActivity
+import com.example.digitalwellbeign.R
+import com.example.digitalwellbeign.data.local.AppDatabase
+import com.example.digitalwellbeign.data.local.SessionMetricEntity
+import com.example.digitalwellbeign.data.parser.GdprZipParser
+import com.example.digitalwellbeign.data.repository.WellbeingRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Foreground Service che monitora passivamente in tempo reale le sessioni di utilizzo
+ * delle app social specificate, salvando le metriche in Room e aggiornando [ActiveSessionTracker].
+ */
+class UsageMonitorService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "digital_wellbeing_monitor_channel"
+        const val NOTIFICATION_ID = 2001
+        private const val CHECK_INTERVAL_MS = 3000L
+
+        /**
+         * Avvia il servizio in modalità Foreground.
+         */
+        fun start(context: Context) {
+            val intent = Intent(context, UsageMonitorService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        /**
+         * Interrompe il servizio.
+         */
+        fun stop(context: Context) {
+            val intent = Intent(context, UsageMonitorService::class.java)
+            context.stopService(intent)
+        }
+    }
+
+    private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private var monitorJob: Job? = null
+
+    private lateinit var usageStatsHelper: UsageStatsHelper
+    private lateinit var repository: WellbeingRepository
+    private var currentSessionStartTime: Long = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        usageStatsHelper = UsageStatsHelper(applicationContext)
+        val database = AppDatabase.getDatabase(applicationContext)
+        val parser = GdprZipParser(applicationContext.contentResolver)
+        repository = WellbeingRepository(database.wellbeingDao(), parser)
+        ActiveSessionTracker.setServiceRunning(true)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startInForeground()
+        startMonitoringLoop()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * Mostra la notifica discreta di foreground service per garantire che il processo
+     * rimanga attivo ed esente da kill improvvisi del sistema.
+     */
+    private fun startInForeground() {
+        createNotificationChannel()
+
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Digital Wellbeing")
+            .setContentText("Monitoraggio Digital Wellbeing attivo")
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    /**
+     * Crea il canale di notifica per dispositivi con Android O (API 26) o superiore.
+     */
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Monitoraggio Digital Wellbeing",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Notifica persistente per il monitoraggio del benessere digitale"
+                setShowBadge(false)
+            }
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager?.createNotificationChannel(channel)
+        }
+    }
+
+    /**
+     * Avvia la coroutine di polling ogni 3 secondi su [Dispatchers.Default]
+     * che controlla l'app in foreground se lo schermo è attivo.
+     */
+    private fun startMonitoringLoop() {
+        if (monitorJob != null && monitorJob?.isActive == true) return
+
+        monitorJob = serviceScope.launch {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+
+            while (isActive) {
+                val isInteractive = powerManager?.isInteractive ?: true
+
+                if (isInteractive) {
+                    val foregroundPkg = usageStatsHelper.getForegroundSocialPackage()
+                    val currentActiveId = ActiveSessionTracker.activeSessionId.value
+                    val currentActivePkg = ActiveSessionTracker.activePackage.value
+
+                    if (foregroundPkg != null) {
+                        if (currentActiveId == null || currentActivePkg != foregroundPkg) {
+                            // Se un'altra app monitorata era attiva, chiudiamone prima la sessione
+                            if (currentActiveId != null) {
+                                repository.closeSession(currentActiveId, System.currentTimeMillis())
+                            }
+
+                            // Nuova sessione aperta
+                            val now = System.currentTimeMillis()
+                            currentSessionStartTime = now
+                            val newSession = SessionMetricEntity(
+                                packageName = foregroundPkg,
+                                startTime = now,
+                                endTime = null,
+                                isPassiveScrolling = false
+                            )
+                            val newId = repository.insertSession(newSession)
+                            ActiveSessionTracker.startSession(newId, foregroundPkg)
+                        } else {
+                            // Stesso pacchetto ancora in primo piano: aggiorniamo la durata trascorsa
+                            val elapsedSec = (System.currentTimeMillis() - currentSessionStartTime) / 1000L
+                            ActiveSessionTracker.updateDuration(elapsedSec)
+                        }
+                    } else {
+                        // Nessun social monitorato aperto: se una sessione era attiva, salvala e chiudila
+                        if (currentActiveId != null) {
+                            repository.closeSession(currentActiveId, System.currentTimeMillis())
+                            ActiveSessionTracker.endSession()
+                        }
+                    }
+                } else {
+                    // Schermo spento: chiude la sessione attiva per evitare misurazioni fittizie a schermo bloccato
+                    val currentActiveId = ActiveSessionTracker.activeSessionId.value
+                    if (currentActiveId != null) {
+                        repository.closeSession(currentActiveId, System.currentTimeMillis())
+                        ActiveSessionTracker.endSession()
+                    }
+                    usageStatsHelper.resetTrackingState()
+                }
+
+                delay(CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        monitorJob?.cancel()
+        val currentActiveId = ActiveSessionTracker.activeSessionId.value
+        if (currentActiveId != null) {
+            runBlocking(Dispatchers.IO) {
+                try {
+                    repository.closeSession(currentActiveId, System.currentTimeMillis())
+                } catch (_: Exception) {
+                    // Ignora eventuali eccezioni durante il teardown del database
+                }
+            }
+            ActiveSessionTracker.endSession()
+        }
+        usageStatsHelper.resetTrackingState()
+        ActiveSessionTracker.setServiceRunning(false)
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+}

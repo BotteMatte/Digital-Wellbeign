@@ -8,6 +8,7 @@ import androidx.activity.viewModels
 import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.parser.GdprZipParser
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
+import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
 import com.example.digitalwellbeign.ui.screen.DashboardScreen
 import com.example.digitalwellbeign.ui.theme.DigitalWellbeignTheme
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
@@ -18,7 +19,8 @@ class MainActivity : ComponentActivity() {
         val database = AppDatabase.getDatabase(applicationContext)
         val parser = GdprZipParser(applicationContext.contentResolver)
         val repository = WellbeingRepository(database.wellbeingDao(), parser)
-        MainViewModel.Factory(repository)
+        val usageStatsHelper = UsageStatsHelper(applicationContext)
+        MainViewModel.Factory(repository, usageStatsHelper)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,5 +31,10 @@ class MainActivity : ComponentActivity() {
                 DashboardScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshPermissions()
     }
 }
