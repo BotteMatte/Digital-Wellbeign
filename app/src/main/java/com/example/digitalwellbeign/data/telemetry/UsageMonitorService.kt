@@ -157,7 +157,11 @@ class UsageMonitorService : Service() {
                         if (currentActiveId == null || currentActivePkg != foregroundPkg) {
                             // Se un'altra app monitorata era attiva, chiudiamone prima la sessione
                             if (currentActiveId != null) {
-                                repository.closeSession(currentActiveId, System.currentTimeMillis())
+                                repository.closeSession(
+                                    currentActiveId,
+                                    System.currentTimeMillis(),
+                                    isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                                )
                             }
 
                             // Nuova sessione aperta
@@ -179,7 +183,11 @@ class UsageMonitorService : Service() {
                     } else {
                         // Nessun social monitorato aperto: se una sessione era attiva, salvala e chiudila
                         if (currentActiveId != null) {
-                            repository.closeSession(currentActiveId, System.currentTimeMillis())
+                            repository.closeSession(
+                                currentActiveId,
+                                System.currentTimeMillis(),
+                                isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                            )
                             ActiveSessionTracker.endSession()
                         }
                     }
@@ -187,7 +195,11 @@ class UsageMonitorService : Service() {
                     // Schermo spento: chiude la sessione attiva per evitare misurazioni fittizie a schermo bloccato
                     val currentActiveId = ActiveSessionTracker.activeSessionId.value
                     if (currentActiveId != null) {
-                        repository.closeSession(currentActiveId, System.currentTimeMillis())
+                        repository.closeSession(
+                            currentActiveId,
+                            System.currentTimeMillis(),
+                            isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                        )
                         ActiveSessionTracker.endSession()
                     }
                     usageStatsHelper.resetTrackingState()
@@ -204,7 +216,11 @@ class UsageMonitorService : Service() {
         if (currentActiveId != null) {
             runBlocking(Dispatchers.IO) {
                 try {
-                    repository.closeSession(currentActiveId, System.currentTimeMillis())
+                    repository.closeSession(
+                        currentActiveId,
+                        System.currentTimeMillis(),
+                        isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                    )
                 } catch (_: Exception) {
                     // Ignora eventuali eccezioni durante il teardown del database
                 }
