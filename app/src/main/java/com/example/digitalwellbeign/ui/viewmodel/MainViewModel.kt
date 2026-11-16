@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -53,13 +54,52 @@ class MainViewModel(
      */
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
 
-    // --- Fase 3: Telemetria e Sessioni di Utilizzo ---
+    // --- Fase 3 & 4: Telemetria, Scraper e Gatekeeper Proxy ---
 
     private val _hasUsagePermission = MutableStateFlow(false)
     /**
      * Indica se l'utente ha concesso l'accesso ai dati di utilizzo (UsageStatsManager).
      */
     val hasUsagePermission: StateFlow<Boolean> = _hasUsagePermission.asStateFlow()
+
+    private val _isAccessibilityEnabled = MutableStateFlow(false)
+    /**
+     * Indica se l'utente ha abilitato il servizio di accessibilità (InstagramScraperService).
+     */
+    val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
+
+    /**
+     * Stato di configurazione completa (Setup Complete):
+     * true SOLO SE sono soddisfatte tutte e 3 le condizioni:
+     * a) Il database Room contiene almeno 1 interesse (interests.isNotEmpty()).
+     * b) hasUsagePermission è true.
+     * c) isAccessibilityEnabled è true.
+     */
+    val isSetupComplete: StateFlow<Boolean> = combine(
+        interests,
+        _hasUsagePermission,
+        _isAccessibilityEnabled
+    ) { list, usageOk, a11yOk ->
+        list.isNotEmpty() && usageOk && a11yOk
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = false
+    )
+
+    private val _forceDashboardMode = MutableStateFlow(false)
+    /**
+     * Se true, forza la visualizzazione della Dashboard di Debug/Controllo
+     * scavalcando il lancio automatico di Instagram (es. click su notifica o pulsante debug).
+     */
+    val forceDashboardMode: StateFlow<Boolean> = _forceDashboardMode.asStateFlow()
+
+    /**
+     * Imposta la modalità forzata Dashboard (Debug / Impostazioni).
+     */
+    fun setForceDashboardMode(force: Boolean) {
+        _forceDashboardMode.value = force
+    }
 
     /**
      * Stato di esecuzione del Foreground Service di monitoraggio.
@@ -76,6 +116,32 @@ class MainViewModel(
      */
     val activeSessionDurationSec: StateFlow<Long> = ActiveSessionTracker.activeSessionDurationSec
 
+    // --- Metriche Live ActiveSessionTracker (Fase 4 - Scraper) ---
+
+    val scrollCountInSession: StateFlow<Int> = ActiveSessionTracker.scrollCountInSession
+    val activeClickCountInSession: StateFlow<Int> = ActiveSessionTracker.activeClickCountInSession
+    val averageDwellTimeMs: StateFlow<Long> = ActiveSessionTracker.averageDwellTimeMs
+    val isPassiveScrolling: StateFlow<Boolean> = ActiveSessionTracker.isPassiveScrolling
+    val scrollThresholdForIntervention: StateFlow<Int> = ActiveSessionTracker.scrollThresholdForIntervention
+    val shouldTriggerWellbeingIntervention: StateFlow<Boolean> = ActiveSessionTracker.shouldTriggerWellbeingIntervention
+    val lastCapturedSnippets: StateFlow<List<String>> = ActiveSessionTracker.lastCapturedSnippets
+
+    fun setScrollThreshold(count: Int) {
+        ActiveSessionTracker.setScrollThreshold(count)
+    }
+
+    fun consumeInterventionTrigger() {
+        ActiveSessionTracker.consumeInterventionTrigger()
+    }
+
+    fun launchInstagram(): Boolean {
+        return usageStatsHelper?.launchOriginalInstagram() ?: false
+    }
+
+    fun isInstagramInstalled(): Boolean {
+        return usageStatsHelper?.isInstagramInstalled() ?: false
+    }
+
     /**
      * Flusso reattivo con tutte le sessioni registrate nel database Room.
      */
@@ -91,10 +157,11 @@ class MainViewModel(
     }
 
     /**
-     * Verifica e aggiorna lo stato dei permessi di utilizzo.
+     * Verifica e aggiorna lo stato dei permessi di utilizzo e di accessibilità.
      */
     fun refreshPermissions() {
         _hasUsagePermission.value = usageStatsHelper?.hasUsageStatsPermission() ?: false
+        _isAccessibilityEnabled.value = usageStatsHelper?.isAccessibilityServiceEnabled() ?: false
     }
 
     /**

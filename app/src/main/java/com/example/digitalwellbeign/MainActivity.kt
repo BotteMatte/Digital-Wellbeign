@@ -1,5 +1,6 @@
 package com.example.digitalwellbeign
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,7 +10,7 @@ import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.parser.GdprZipParser
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
-import com.example.digitalwellbeign.ui.screen.DashboardScreen
+import com.example.digitalwellbeign.ui.screen.AppRootScreen
 import com.example.digitalwellbeign.ui.theme.DigitalWellbeignTheme
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 
@@ -25,11 +26,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIntent(intent)
         enableEdgeToEdge()
         setContent {
             DigitalWellbeignTheme {
-                DashboardScreen(viewModel = viewModel)
+                AppRootScreen(
+                    viewModel = viewModel,
+                    onFinishActivity = { finish() }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("OPEN_DASHBOARD_DIRECTLY", false) == true) {
+            viewModel.setForceDashboardMode(true)
         }
     }
 

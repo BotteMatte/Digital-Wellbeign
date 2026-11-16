@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -71,6 +73,24 @@ fun DashboardScreen(
     val activePackage by viewModel.activePackage.collectAsStateWithLifecycle()
     val activeSessionDurationSec by viewModel.activeSessionDurationSec.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+
+    // Stato Scraper Dinamico, Soglie e Intervento (Fase 4 & Gatekeeper)
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+    val scrollCountInSession by viewModel.scrollCountInSession.collectAsStateWithLifecycle()
+    val activeClickCountInSession by viewModel.activeClickCountInSession.collectAsStateWithLifecycle()
+    val averageDwellTimeMs by viewModel.averageDwellTimeMs.collectAsStateWithLifecycle()
+    val isPassiveScrolling by viewModel.isPassiveScrolling.collectAsStateWithLifecycle()
+    val scrollThresholdForIntervention by viewModel.scrollThresholdForIntervention.collectAsStateWithLifecycle()
+    val shouldTriggerWellbeingIntervention by viewModel.shouldTriggerWellbeingIntervention.collectAsStateWithLifecycle()
+    val lastCapturedSnippets by viewModel.lastCapturedSnippets.collectAsStateWithLifecycle()
+    val forceDashboardMode by viewModel.forceDashboardMode.collectAsStateWithLifecycle()
+
+    // Launcher per impostazioni Servizi di Accessibilità
+    val accessibilitySettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshPermissions()
+    }
 
     // File picker per archivio GDPR (.zip)
     val zipPickerLauncher = rememberLauncherForActivityResult(
@@ -120,6 +140,78 @@ fun DashboardScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // --- TOP BANNER: LANCIA INSTAGRAM ORA & STATO GATEKEEPER ---
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Proxy Gatekeeper Instagram",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Avvia il monitoraggio attivo e passa a Instagram.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.startMonitoringService(context)
+                                    viewModel.launchInstagram()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF2E7D32),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1.3f)
+                            ) {
+                                Text(
+                                    text = "🚀 Lancia Instagram Ora",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+
+                            if (forceDashboardMode) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.setForceDashboardMode(false)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Modalità Proxy")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- CARD 1: FASE 2 - ARCHIVIO LOCALE GDPR ---
             item {
                 Card(
@@ -544,6 +636,300 @@ fun DashboardScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
                                             modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- CARD 3: FASE 4 - SCRAPER DINAMICO E BENESSERE DIGITALE ---
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "Fase 4: Scraper Dinamico (AccessibilityService)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Scraping locale dei contenuti su Instagram, conteggio scroll e rilevamento doomscrolling.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Stato Servizio Accessibilità
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isAccessibilityEnabled) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                            ) {
+                                Text(
+                                    text = if (isAccessibilityEnabled) "✓ ACCESSIBILITÀ ATTIVA" else "⚠️ ACCESSIBILITÀ DISABILITATA",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAccessibilityEnabled) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            if (!isAccessibilityEnabled) {
+                                Button(
+                                    onClick = {
+                                        accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                    }
+                                ) {
+                                    Text("Abilita")
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Metriche Live Sessione Attiva (Scroll, Click, Dwell)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Scroll Count
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "$scrollCountInSession",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Scroll",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Click / Interazioni attive
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "$activeClickCountInSession",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Text(
+                                        text = "Click/Attivi",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Dwell Time
+                            Surface(
+                                modifier = Modifier.weight(1.2f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = if (averageDwellTimeMs > 0) "${averageDwellTimeMs}ms" else "-",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                    Text(
+                                        text = "Dwell Medio",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Stato Doomscrolling Passivo
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isPassiveScrolling) Color(0xFFFFEBEE) else Color(0xFFE8F5E9),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPassiveScrolling) Color(0xFFE57373) else Color(0xFF81C784)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isPassiveScrolling) {
+                                        "⚠️ DOOMSCROLLING PASSIVO RILEVATO\n(≥8 scroll/min, interazioni minime, dwell rapido)"
+                                    } else {
+                                        "✓ Navigazione normale / attiva"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPassiveScrolling) Color(0xFFC62828) else Color(0xFF2E7D32)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Slider / Selettore Soglia Scroll per Intervento
+                        Text(
+                            text = "Soglia Scroll per Intervento: $scrollThresholdForIntervention scroll",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (scrollThresholdForIntervention > 5) {
+                                        viewModel.setScrollThreshold(scrollThresholdForIntervention - 5)
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp),
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text("-5", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Slider(
+                                value = scrollThresholdForIntervention.toFloat(),
+                                onValueChange = { viewModel.setScrollThreshold(it.toInt()) },
+                                valueRange = 5f..50f,
+                                steps = 8,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    if (scrollThresholdForIntervention < 50) {
+                                        viewModel.setScrollThreshold(scrollThresholdForIntervention + 5)
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp),
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text("+5", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        // Trigger Intervento
+                        if (shouldTriggerWellbeingIntervention) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFFFF3E0),
+                                border = BorderStroke(1.5.dp, Color(0xFFE65100))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "🚨 TRIGGER INTERVENTO ATTIVO",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFE65100),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { viewModel.consumeInterventionTrigger() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFFE65100),
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier.height(32.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Resetta", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Ultimi Snippet Catturati dallo schermo
+                        Text(
+                            text = "Ultimi Snippet Catturati da Instagram (${lastCapturedSnippets.size}):",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        if (lastCapturedSnippets.isEmpty()) {
+                            Text(
+                                text = "Nessun testo campionato. Scorri post o Reels su Instagram per visualizzare i topic estratti.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
+                            )
+                        } else {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                lastCapturedSnippets.forEach { snippet ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = snippet,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                         )
                                     }
                                 }
