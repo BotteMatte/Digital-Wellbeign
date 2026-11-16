@@ -37,6 +37,16 @@ object ActiveSessionTracker {
     private val _isPassiveScrolling = MutableStateFlow(false)
     val isPassiveScrolling: StateFlow<Boolean> = _isPassiveScrolling.asStateFlow()
 
+    private val _hasEverBeenPassiveInSession = MutableStateFlow(false)
+    val hasEverBeenPassiveInSession: StateFlow<Boolean> = _hasEverBeenPassiveInSession.asStateFlow()
+
+    // --- Soglia e Trigger di Intervento Digital Wellbeing ---
+    private val _scrollThresholdForIntervention = MutableStateFlow(15)
+    val scrollThresholdForIntervention: StateFlow<Int> = _scrollThresholdForIntervention.asStateFlow()
+
+    private val _shouldTriggerWellbeingIntervention = MutableStateFlow(false)
+    val shouldTriggerWellbeingIntervention: StateFlow<Boolean> = _shouldTriggerWellbeingIntervention.asStateFlow()
+
     private val _lastCapturedSnippets = MutableStateFlow<List<String>>(emptyList())
     val lastCapturedSnippets: StateFlow<List<String>> = _lastCapturedSnippets.asStateFlow()
 
@@ -75,11 +85,30 @@ object ActiveSessionTracker {
     }
 
     /**
+     * Imposta una soglia personalizzata del numero di scroll per l'intervento di Digital Wellbeing.
+     */
+    fun setScrollThreshold(count: Int) {
+        _scrollThresholdForIntervention.value = count
+    }
+
+    /**
+     * Consuma e resetta il trigger di intervento (es. dopo aver mostrato l'overlay di pausa o reindirizzato).
+     */
+    fun consumeInterventionTrigger() {
+        _shouldTriggerWellbeingIntervention.value = false
+    }
+
+    /**
      * Registra un evento di scroll (TYPE_VIEW_SCROLLED), aggiorna il dwell time e rivaluta
-     * se la sessione corrente rientra nei criteri di doomscrolling passivo.
+     * se la sessione corrente rientra nei criteri di doomscrolling passivo e se supera la soglia di scroll.
      */
     fun recordScroll(now: Long = System.currentTimeMillis(), dwellMs: Long = 0L) {
         _scrollCountInSession.value += 1
+
+        val isInstagramActive = _activePackage.value == "com.instagram.android"
+        if (isInstagramActive && _scrollCountInSession.value >= _scrollThresholdForIntervention.value) {
+            _shouldTriggerWellbeingIntervention.value = true
+        }
 
         recentScrollTimestamps.add(now)
         val windowStart = now - PASSIVE_WINDOW_MS
@@ -123,6 +152,9 @@ object ActiveSessionTracker {
                 (avgDwell == 0L || avgDwell <= MAX_AVERAGE_DWELL_MS_FOR_PASSIVE)
 
         _isPassiveScrolling.value = isPassive
+        if (isPassive) {
+            _hasEverBeenPassiveInSession.value = true
+        }
     }
 
     /**
@@ -152,6 +184,8 @@ object ActiveSessionTracker {
         _activeClickCountInSession.value = 0
         _averageDwellTimeMs.value = 0L
         _isPassiveScrolling.value = false
+        _hasEverBeenPassiveInSession.value = false
+        _shouldTriggerWellbeingIntervention.value = false
         recentScrollTimestamps.clear()
         dwellTimesHistory.clear()
     }

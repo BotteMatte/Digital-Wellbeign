@@ -90,10 +90,15 @@ class UsageMonitorService : Service() {
     private fun startInForeground() {
         createNotificationChannel()
 
+        val notificationIntent = Intent(this, MainActivity::class.java).apply {
+            putExtra("OPEN_DASHBOARD_DIRECTLY", true)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            notificationIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -157,10 +162,11 @@ class UsageMonitorService : Service() {
                         if (currentActiveId == null || currentActivePkg != foregroundPkg) {
                             // Se un'altra app monitorata era attiva, chiudiamone prima la sessione
                             if (currentActiveId != null) {
+                                val wasPassive = ActiveSessionTracker.isPassiveScrolling.value || ActiveSessionTracker.hasEverBeenPassiveInSession.value
                                 repository.closeSession(
                                     currentActiveId,
                                     System.currentTimeMillis(),
-                                    isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                                    isPassive = wasPassive
                                 )
                             }
 
@@ -183,10 +189,11 @@ class UsageMonitorService : Service() {
                     } else {
                         // Nessun social monitorato aperto: se una sessione era attiva, salvala e chiudila
                         if (currentActiveId != null) {
+                            val wasPassive = ActiveSessionTracker.isPassiveScrolling.value || ActiveSessionTracker.hasEverBeenPassiveInSession.value
                             repository.closeSession(
                                 currentActiveId,
                                 System.currentTimeMillis(),
-                                isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                                isPassive = wasPassive
                             )
                             ActiveSessionTracker.endSession()
                         }
@@ -195,10 +202,11 @@ class UsageMonitorService : Service() {
                     // Schermo spento: chiude la sessione attiva per evitare misurazioni fittizie a schermo bloccato
                     val currentActiveId = ActiveSessionTracker.activeSessionId.value
                     if (currentActiveId != null) {
+                        val wasPassive = ActiveSessionTracker.isPassiveScrolling.value || ActiveSessionTracker.hasEverBeenPassiveInSession.value
                         repository.closeSession(
                             currentActiveId,
                             System.currentTimeMillis(),
-                            isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                            isPassive = wasPassive
                         )
                         ActiveSessionTracker.endSession()
                     }
@@ -216,10 +224,11 @@ class UsageMonitorService : Service() {
         if (currentActiveId != null) {
             runBlocking(Dispatchers.IO) {
                 try {
+                    val wasPassive = ActiveSessionTracker.isPassiveScrolling.value || ActiveSessionTracker.hasEverBeenPassiveInSession.value
                     repository.closeSession(
                         currentActiveId,
                         System.currentTimeMillis(),
-                        isPassive = ActiveSessionTracker.isPassiveScrolling.value
+                        isPassive = wasPassive
                     )
                 } catch (_: Exception) {
                     // Ignora eventuali eccezioni durante il teardown del database

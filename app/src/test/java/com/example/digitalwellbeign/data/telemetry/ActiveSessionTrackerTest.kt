@@ -14,6 +14,8 @@ class ActiveSessionTrackerTest {
         ActiveSessionTracker.endSession()
         ActiveSessionTracker.clearSnippets()
         ActiveSessionTracker.setServiceRunning(false)
+        ActiveSessionTracker.setScrollThreshold(15)
+        ActiveSessionTracker.consumeInterventionTrigger()
     }
 
     @Test
@@ -26,6 +28,9 @@ class ActiveSessionTrackerTest {
         assertEquals(0, ActiveSessionTracker.activeClickCountInSession.value)
         assertEquals(0L, ActiveSessionTracker.averageDwellTimeMs.value)
         assertFalse(ActiveSessionTracker.isPassiveScrolling.value)
+        assertFalse(ActiveSessionTracker.hasEverBeenPassiveInSession.value)
+        assertEquals(15, ActiveSessionTracker.scrollThresholdForIntervention.value)
+        assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
         assertTrue(ActiveSessionTracker.lastCapturedSnippets.value.isEmpty())
     }
 
@@ -76,6 +81,50 @@ class ActiveSessionTrackerTest {
         ActiveSessionTracker.recordActiveInteraction(baseTime + 10 * 1500L)
         assertEquals(2, ActiveSessionTracker.activeClickCountInSession.value)
         assertFalse(ActiveSessionTracker.isPassiveScrolling.value)
+        // Ma hasEverBeenPassiveInSession rimane true per la chiusura della sessione in Room
+        assertTrue(ActiveSessionTracker.hasEverBeenPassiveInSession.value)
+    }
+
+    @Test
+    fun testWellbeingInterventionTriggerOnInstagramScrollThreshold() {
+        ActiveSessionTracker.startSession(200L, "com.instagram.android")
+        ActiveSessionTracker.setScrollThreshold(5)
+        assertEquals(5, ActiveSessionTracker.scrollThresholdForIntervention.value)
+        assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
+
+        val now = System.currentTimeMillis()
+        for (i in 1..4) {
+            ActiveSessionTracker.recordScroll(now + i * 1000L, 1000L)
+            assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
+        }
+
+        // Al 5° scroll la soglia viene raggiunta
+        ActiveSessionTracker.recordScroll(now + 5000L, 1000L)
+        assertEquals(5, ActiveSessionTracker.scrollCountInSession.value)
+        assertTrue(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
+
+        // Consumo del trigger
+        ActiveSessionTracker.consumeInterventionTrigger()
+        assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
+
+        // Reset all'inizio di una nuova sessione
+        ActiveSessionTracker.startSession(201L, "com.instagram.android")
+        assertEquals(0, ActiveSessionTracker.scrollCountInSession.value)
+        assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
+    }
+
+    @Test
+    fun testWellbeingInterventionDoesNotTriggerForNonInstagramPackages() {
+        ActiveSessionTracker.startSession(300L, "com.android.chrome")
+        ActiveSessionTracker.setScrollThreshold(3)
+
+        val now = System.currentTimeMillis()
+        for (i in 1..5) {
+            ActiveSessionTracker.recordScroll(now + i * 1000L, 1000L)
+        }
+        assertEquals(5, ActiveSessionTracker.scrollCountInSession.value)
+        // Non deve attivare il trigger perché non è Instagram
+        assertFalse(ActiveSessionTracker.shouldTriggerWellbeingIntervention.value)
     }
 
     @Test

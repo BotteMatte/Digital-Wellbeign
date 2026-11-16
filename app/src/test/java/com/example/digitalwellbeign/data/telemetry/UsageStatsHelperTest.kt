@@ -42,4 +42,23 @@ class UsageStatsHelperTest {
         // Se UsageStatsManager non è disponibile, getForegroundSocialPackage deve restituire null senza crashare
         assertNull(helper.getForegroundSocialPackage())
     }
+
+    @Test
+    fun testAccessibilityAndInstagramCheckGracefulFallback() {
+        val dummyContext = object : android.content.ContextWrapper(null) {
+            override fun getPackageName(): String = "com.example.digitalwellbeign"
+            override fun getContentResolver(): android.content.ContentResolver {
+                throw UnsupportedOperationException("Not mocked in JVM test")
+            }
+            override fun getPackageManager(): android.content.pm.PackageManager {
+                throw UnsupportedOperationException("Not mocked in JVM test")
+            }
+        }
+        val helper = UsageStatsHelper(dummyContext)
+        // Quando ContentResolver lancia eccezione, deve restituire false senza crashare
+        assertFalse(helper.isAccessibilityServiceEnabled())
+        // Quando PackageManager fallisce, deve restituire false
+        assertFalse(helper.isInstagramInstalled())
+        assertFalse(helper.launchOriginalInstagram())
+    }
 }

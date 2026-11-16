@@ -95,6 +95,87 @@ class UsageStatsHelper(
     }
 
     /**
+     * Verifica se il servizio di accessibilità [InstagramScraperService] è attualmente abilitato
+     * nelle impostazioni di sistema del dispositivo.
+     *
+     * @return `true` se il servizio è abilitato, `false` altrimenti.
+     */
+    fun isAccessibilityServiceEnabled(): Boolean {
+        val expectedService = "${context.packageName}/${InstagramScraperService::class.java.name}"
+        val expectedShort = "${context.packageName}/.data.telemetry.InstagramScraperService"
+        val enabledServices = try {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        return enabledServices.split(":").any { item ->
+            val trimmed = item.trim()
+            trimmed.equals(expectedService, ignoreCase = true) ||
+            trimmed.equals(expectedShort, ignoreCase = true) ||
+            (trimmed.contains(context.packageName) && trimmed.contains("InstagramScraperService"))
+        }
+    }
+
+    /**
+     * Restituisce un [Intent] con action [Settings.ACTION_ACCESSIBILITY_SETTINGS]
+     * per permettere all'utente di aprire direttamente la schermata di abilitazione
+     * dei servizi di accessibilità.
+     */
+    fun getAccessibilitySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    }
+
+    /**
+     * Verifica se l'app di Instagram (o il pacchetto social indicato) è installata sul dispositivo.
+     *
+     * @param packageName Nome pacchetto da verificare (default: com.instagram.android).
+     * @return `true` se il pacchetto è presente, `false` altrimenti.
+     */
+    fun isInstagramInstalled(packageName: String = "com.instagram.android"): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(packageName, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Ottiene l'Intent di avvio ufficiale per Instagram tramite PackageManager,
+     * aggiunge il flag [Intent.FLAG_ACTIVITY_NEW_TASK] e lancia l'app originale.
+     *
+     * @param packageName Nome pacchetto da avviare (default: com.instagram.android).
+     * @return `true` se l'Activity è stata avviata con successo, `false` se l'app non è installata o non avviabile.
+     */
+    fun launchOriginalInstagram(packageName: String = "com.instagram.android"): Boolean {
+        val launchIntent = try {
+            context.packageManager.getLaunchIntentForPackage(packageName)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(launchIntent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Interroga [UsageStatsManager.queryEvents] per rilevare le transizioni di primo piano.
      * Mantiene in memoria [currentForegroundPackage] in modo che se l'utente continua a scorrere
      * la stessa schermata (anche oltre i 60 secondi) senza produrre nuovi eventi ACTIVITY_RESUMED,
