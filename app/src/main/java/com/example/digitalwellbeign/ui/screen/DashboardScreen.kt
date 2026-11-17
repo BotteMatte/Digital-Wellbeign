@@ -61,6 +61,7 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     viewModel: MainViewModel,
+    onFinishActivity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -166,7 +167,7 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "Avvia il monitoraggio attivo e passa a Instagram.",
+                                    text = "Avvia il monitoraggio restando nella dashboard o lancia Instagram chiudendo l'app.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                                 )
@@ -175,37 +176,69 @@ fun DashboardScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        // Riga con i due pulsanti a comportamento separato
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // Pulsante 1: 'Avvia Proxy' (o Ferma Proxy) - Mantiene l'utente nella Dashboard
+                            if (isServiceRunning) {
+                                Button(
+                                    onClick = { viewModel.stopMonitoringService(context) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Ferma Proxy",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = { viewModel.startProxyMonitoring(context) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Avvia Proxy",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            // Pulsante 2: 'Lancia Instagram Ora' - Avvia il servizio ed esce subito verso Instagram
                             Button(
                                 onClick = {
-                                    viewModel.startMonitoringService(context)
-                                    viewModel.launchInstagram()
+                                    viewModel.launchInstagramAndExit(context, onFinishActivity)
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF2E7D32),
                                     contentColor = Color.White
                                 ),
-                                modifier = Modifier.weight(1.3f)
+                                modifier = Modifier.weight(1.2f)
                             ) {
                                 Text(
-                                    text = "🚀 Lancia Instagram Ora",
+                                    text = "🚀 Lancia Instagram",
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
                             }
+                        }
 
-                            if (forceDashboardMode) {
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.setForceDashboardMode(false)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Modalità Proxy")
-                                }
+                        if (forceDashboardMode) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.setForceDashboardMode(false) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Riattiva Auto-Lancio Proxy (1.5s)", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -523,7 +556,7 @@ fun DashboardScreen(
                                     }
                                 } else {
                                     Button(
-                                        onClick = { viewModel.startMonitoringService(context) }
+                                        onClick = { viewModel.startProxyMonitoring(context) }
                                     ) {
                                         Text("Avvia Monitoraggio")
                                     }

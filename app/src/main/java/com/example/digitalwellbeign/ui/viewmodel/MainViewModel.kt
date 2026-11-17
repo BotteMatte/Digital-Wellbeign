@@ -172,6 +172,28 @@ class MainViewModel(
     }
 
     /**
+     * Avvia il Foreground Service di monitoraggio in tempo reale mantenendo l'utente
+     * all'interno della Dashboard (imposta [forceDashboardMode] = true) per osservare
+     * i contatori, lo stato dello scraper e le metriche senza alcun reindirizzamento.
+     */
+    fun startProxyMonitoring(context: Context) {
+        _forceDashboardMode.value = true
+        UsageMonitorService.start(context)
+    }
+
+    /**
+     * Avvia il Foreground Service di monitoraggio (se non attivo), lancia immediatamente
+     * l'applicazione originale di Instagram e chiude l'Activity tramite [onFinishActivity].
+     */
+    fun launchInstagramAndExit(context: Context, onFinishActivity: () -> Unit) {
+        if (!ActiveSessionTracker.isServiceRunning.value) {
+            UsageMonitorService.start(context)
+        }
+        usageStatsHelper?.launchOriginalInstagram()
+        onFinishActivity()
+    }
+
+    /**
      * Interrompe il Foreground Service di monitoraggio.
      */
     fun stopMonitoringService(context: Context) {

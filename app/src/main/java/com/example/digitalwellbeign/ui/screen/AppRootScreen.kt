@@ -28,6 +28,7 @@ fun AppRootScreen(
             // CASO 3: Dashboard di Debug e Controllo Completa
             DashboardScreen(
                 viewModel = viewModel,
+                onFinishActivity = onFinishActivity,
                 modifier = modifier
             )
         }
