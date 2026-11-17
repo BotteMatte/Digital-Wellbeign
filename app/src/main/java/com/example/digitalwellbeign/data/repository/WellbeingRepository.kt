@@ -36,6 +36,13 @@ class WellbeingRepository(
     }
 
     /**
+     * Restituisce il conteggio degli interessi memorizzati nel database.
+     */
+    suspend fun getInterestsCount(): Int {
+        return dao.getInterestsCount()
+    }
+
+    /**
      * Esegue il parsing in streaming dell'archivio ZIP GDPR all'[uri] specificato,
      * inserisce gli interessi estratti nel database Room tramite il DAO
      * e restituisce il numero di interessi estratti.

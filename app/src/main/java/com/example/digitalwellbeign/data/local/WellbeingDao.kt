@@ -44,6 +44,9 @@ interface WellbeingDao {
     """)
     fun getAllInterests(): Flow<List<UserInterestEntity>>
 
+    @Query("SELECT COUNT(*) FROM user_interests")
+    suspend fun getInterestsCount(): Int
+
     @Query("DELETE FROM user_interests")
     suspend fun clearAllInterests()
 
