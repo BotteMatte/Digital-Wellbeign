@@ -213,7 +213,7 @@ class GdprZipParserTest {
             zos.write(searchesJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 2. profile_searches.json
+            // 2. profile_searches.json, profiles_you_have_favorited.json, posts_you_re_not_interested_in.json, hide_story_from.json, removed_suggestions.json (must be completely ignored)
             zos.putNextEntry(ZipEntry("logged_information/recent_searches/profile_searches.json"))
             val profileSearchesJson = """
                 {
@@ -226,6 +226,42 @@ class GdprZipParserTest {
                 }
             """.trimIndent()
             zos.write(profileSearchesJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("preferences/profiles_you_have_favorited.json"))
+            val favoritedJson = """
+                [
+                    { "title": "favorite_cyclist" }
+                ]
+            """.trimIndent()
+            zos.write(favoritedJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("your_instagram_activity/content_preferences/posts_you_re_not_interested_in.json"))
+            val notInterestedJson = """
+                [
+                    { "title": "unwanted_post" }
+                ]
+            """.trimIndent()
+            zos.write(notInterestedJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("story_settings/hide_story_from.json"))
+            val hideStoryJson = """
+                [
+                    { "title": "hidden_story_user" }
+                ]
+            """.trimIndent()
+            zos.write(hideStoryJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("connections/removed_suggestions.json"))
+            val removedSuggestionsJson = """
+                [
+                    { "title": "removed_suggestion_user" }
+                ]
+            """.trimIndent()
+            zos.write(removedSuggestionsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
             // 3. link_history.json
@@ -386,10 +422,17 @@ class GdprZipParserTest {
         assertEquals(1, ricerche.size)
         assertEquals("Gravel Bike", ricerche.first().topic)
 
-        // 2. Profilo Cercato
-        val profili = result.filter { it.category == "Profilo Cercato" }
-        assertEquals(1, profili.size)
-        assertEquals("Tadejpogacar", profili.first().topic)
+        // 2. Profili Cercati, Preferiti, Post non di interesse, Storie nascoste e Suggerimenti rimossi devono essere ignorati
+        assertTrue(result.none { it.category == "Profilo Cercato" })
+        assertTrue(result.none { it.category.contains("favorit", ignoreCase = true) })
+        assertTrue(result.none { it.category.contains("not_interest", ignoreCase = true) })
+        assertTrue(result.none { it.category.contains("hide_stor", ignoreCase = true) })
+        assertTrue(result.none { it.category.contains("suggest", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Tadejpogacar", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Favorite Cyclist", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Unwanted Post", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Hidden Story User", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Removed Suggestion User", ignoreCase = true) })
 
         // 3. Link Visitato (verifying that "Centro assistenza Instagram" was filtered out)
         val linkVisitati = result.filter { it.category == "Link Visitato" }

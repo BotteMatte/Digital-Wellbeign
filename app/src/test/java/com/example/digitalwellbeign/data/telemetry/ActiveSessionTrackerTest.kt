@@ -12,6 +12,7 @@ class ActiveSessionTrackerTest {
     @Before
     fun setup() {
         ActiveSessionTracker.endSession()
+        ActiveSessionTracker.resetMetrics()
         ActiveSessionTracker.clearSnippets()
         ActiveSessionTracker.setServiceRunning(false)
         ActiveSessionTracker.setScrollThreshold(15)
@@ -53,6 +54,32 @@ class ActiveSessionTrackerTest {
         assertEquals(0L, ActiveSessionTracker.activeSessionDurationSec.value)
         assertEquals(0, ActiveSessionTracker.scrollCountInSession.value)
         assertFalse(ActiveSessionTracker.isPassiveScrolling.value)
+    }
+
+    @Test
+    fun testEndSessionPreservesLastMetrics() {
+        ActiveSessionTracker.startSession(102L, "com.instagram.android")
+        ActiveSessionTracker.recordScroll(System.currentTimeMillis(), 1200L)
+        ActiveSessionTracker.recordScroll(System.currentTimeMillis() + 1000L, 1400L)
+        ActiveSessionTracker.recordActiveInteraction(System.currentTimeMillis() + 2000L)
+
+        assertEquals(2, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(1, ActiveSessionTracker.activeClickCountInSession.value)
+        assertEquals(1300L, ActiveSessionTracker.averageDwellTimeMs.value)
+
+        // Quando la sessione termina (es. utente torna alla dashboard), le metriche devono rimanere
+        ActiveSessionTracker.endSession()
+        assertNull(ActiveSessionTracker.activeSessionId.value)
+        assertNull(ActiveSessionTracker.activePackage.value)
+        assertEquals(2, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(1, ActiveSessionTracker.activeClickCountInSession.value)
+        assertEquals(1300L, ActiveSessionTracker.averageDwellTimeMs.value)
+
+        // All'avvio di una nuova sessione social, i contatori vengono resettati
+        ActiveSessionTracker.startSession(103L, "com.instagram.android")
+        assertEquals(0, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(0, ActiveSessionTracker.activeClickCountInSession.value)
+        assertEquals(0L, ActiveSessionTracker.averageDwellTimeMs.value)
     }
 
     @Test

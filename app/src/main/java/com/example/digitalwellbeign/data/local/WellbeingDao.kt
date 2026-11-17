@@ -20,25 +20,28 @@ interface WellbeingDao {
 
     /**
      * Restituisce tutti gli interessi ordinati prioritariamente per categoria di rilevanza
-     * (es. Hashtag, Ricerche, Profili cercati, Link visitati, Brand affini prima di Luoghi di Interesse)
+     * (es. Hashtag, Ricerche, Link visitati, Brand affini prima di Luoghi di Interesse)
      * e secondariamente in ordine alfabetico per topic.
-     * Esclude account seguiti, follower e richieste di follow.
+     * Esclude account seguiti, profili cercati, preferiti, post non di interesse, storie nascoste e suggerimenti.
      */
     @Query("""
         SELECT * FROM user_interests 
-        WHERE category NOT IN ('Account Seguito')
+        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato')
           AND LOWER(category) NOT LIKE '%follow%'
+          AND LOWER(category) NOT LIKE '%favorit%'
+          AND LOWER(category) NOT LIKE '%not_interest%'
+          AND LOWER(category) NOT LIKE '%hide_stor%'
+          AND LOWER(category) NOT LIKE '%suggest%'
         ORDER BY 
             CASE category
                 WHEN 'Interesse (Hashtag)' THEN 1
                 WHEN 'Ricerca' THEN 2
-                WHEN 'Profilo Cercato' THEN 3
-                WHEN 'Link Visitato' THEN 4
-                WHEN 'Brand Affine' THEN 5
-                WHEN 'Brand Visualizzato' THEN 6
-                WHEN 'Post Salvato' THEN 7
-                WHEN 'your_topics' THEN 8
-                WHEN 'ads_interests' THEN 9
+                WHEN 'Link Visitato' THEN 3
+                WHEN 'Brand Affine' THEN 4
+                WHEN 'Brand Visualizzato' THEN 5
+                WHEN 'Post Salvato' THEN 6
+                WHEN 'your_topics' THEN 7
+                WHEN 'ads_interests' THEN 8
                 WHEN 'Luogo di Interesse' THEN 99
                 ELSE 50
             END ASC,
@@ -48,10 +51,25 @@ interface WellbeingDao {
 
     @Query("""
         SELECT COUNT(*) FROM user_interests 
-        WHERE category NOT IN ('Account Seguito')
+        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato')
           AND LOWER(category) NOT LIKE '%follow%'
+          AND LOWER(category) NOT LIKE '%favorit%'
+          AND LOWER(category) NOT LIKE '%not_interest%'
+          AND LOWER(category) NOT LIKE '%hide_stor%'
+          AND LOWER(category) NOT LIKE '%suggest%'
     """)
     suspend fun getInterestsCount(): Int
+
+    @Query("""
+        DELETE FROM user_interests 
+        WHERE category IN ('Account Seguito', 'Profilo Cercato') 
+           OR LOWER(category) LIKE '%follow%'
+           OR LOWER(category) LIKE '%favorit%'
+           OR LOWER(category) LIKE '%not_interest%'
+           OR LOWER(category) LIKE '%hide_stor%'
+           OR LOWER(category) LIKE '%suggest%'
+    """)
+    suspend fun deleteUnwantedInterests(): Int
 
     @Query("""
         DELETE FROM user_interests 

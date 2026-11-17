@@ -245,7 +245,7 @@ fun DashboardScreen(
                 }
             }
 
-            // --- CARD 1: FASE 2 - ARCHIVIO LOCALE GDPR ---
+            // --- CARD 1: ARCHIVIO LOCALE GDPR ---
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -258,7 +258,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Fase 2: Archivio Locale Interessi (GDPR)",
+                            text = "Archivio Locale Interessi (GDPR)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -449,7 +449,7 @@ fun DashboardScreen(
                 }
             }
 
-            // --- CARD 2: FASE 3 - TELEMETRIA UTILIZZO (UsageStats) ---
+            // --- CARD 2: TELEMETRIA UTILIZZO (UsageStats) ---
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -462,7 +462,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Fase 3: Telemetria Utilizzo (UsageStats)",
+                            text = "Telemetria Utilizzo (UsageStats)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -678,7 +678,7 @@ fun DashboardScreen(
                 }
             }
 
-            // --- CARD 3: FASE 4 - SCRAPER DINAMICO E BENESSERE DIGITALE ---
+            // --- CARD 3: SCRAPER DINAMICO E BENESSERE DIGITALE ---
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -691,7 +691,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Fase 4: Scraper Dinamico (AccessibilityService)",
+                            text = "Scraper Dinamico (AccessibilityService)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -736,7 +736,15 @@ fun DashboardScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Metriche Live Sessione Attiva (Scroll, Click, Dwell)
+                        // Metriche Interazione (Scroll, Click, Dwell)
+                        Text(
+                            text = if (activePackage != null) "Sessione in corso:" else "Ultimi dati registrati:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1083,7 +1091,6 @@ fun InterestItemCard(
     val (badgeBgColor, badgeTextColor) = when (item.category) {
         "Interesse (Hashtag)" -> Color(0xFFEDE7F6) to Color(0xFF5E35B1) // Viola
         "Ricerca" -> Color(0xFFE3F2FD) to Color(0xFF1565C0) // Blu
-        "Profilo Cercato" -> Color(0xFFE0F2F1) to Color(0xFF00695C) // Teal / Verde acqua
         "Link Visitato" -> Color(0xFFFFF3E0) to Color(0xFFE65100) // Ambra / Arancio
         "Brand Affine", "Brand Visualizzato" -> Color(0xFFFCE4EC) to Color(0xFFC2185B) // Rosa / Magenta
         "Post Salvato" -> Color(0xFFE8F5E9) to Color(0xFF2E7D32) // Verde

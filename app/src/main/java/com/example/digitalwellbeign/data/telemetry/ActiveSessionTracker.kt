@@ -179,7 +179,7 @@ object ActiveSessionTracker {
     /**
      * Resetta le metriche di interazione.
      */
-    private fun resetMetrics() {
+    fun resetMetrics() {
         _scrollCountInSession.value = 0
         _activeClickCountInSession.value = 0
         _averageDwellTimeMs.value = 0L
@@ -191,12 +191,14 @@ object ActiveSessionTracker {
     }
 
     /**
-     * Resetta completamente lo stato quando l'utente esce dall'app monitorata.
+     * Chiude la sessione attiva quando l'utente esce dall'app monitorata.
+     * Mantiene in memoria le metriche dell'ultima sessione effettuata (scroll, click, dwell time medio,
+     * stato di doomscrolling e snippet catturati) così che rimangano visibili sulla dashboard
+     * e non si azzerino all'uscita dal social network.
      */
     fun endSession() {
         _activeSessionId.value = null
         _activePackage.value = null
         _activeSessionDurationSec.value = 0L
-        resetMetrics()
     }
 }

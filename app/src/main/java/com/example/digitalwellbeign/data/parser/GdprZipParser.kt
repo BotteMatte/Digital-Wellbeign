@@ -163,9 +163,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                                 entryName.endsWith("word_or_phrase_searches.json") -> {
                                     parseWordOrPhraseSearches(jsonElement, rawItems)
                                 }
-                                entryName.endsWith("profile_searches.json") -> {
-                                    parseProfileSearches(jsonElement, rawItems)
-                                }
                                 entryName.endsWith("link_history.json") -> {
                                     parseLinkHistory(jsonElement, rawItems)
                                 }
@@ -297,7 +294,15 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
         for (item in rawItems) {
             val lowerCat = item.category.lowercase(Locale.ROOT)
-            if (lowerCat.contains("follow") || lowerCat == "account seguito") {
+            if (lowerCat.contains("follow") ||
+                lowerCat == "account seguito" ||
+                lowerCat == "profilo cercato" ||
+                lowerCat.contains("profile_search") ||
+                lowerCat.contains("favorit") ||
+                lowerCat.contains("not_interest") ||
+                lowerCat.contains("hide_stor") ||
+                lowerCat.contains("suggest")
+            ) {
                 continue
             }
             val norm = normalizeTopic(item.rawTopic, item.category) ?: continue
@@ -374,13 +379,12 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
     private fun getCategoryPriority(category: String): Int = when (category) {
         "Interesse (Hashtag)" -> 1
         "Ricerca" -> 2
-        "Profilo Cercato" -> 3
-        "Link Visitato" -> 4
-        "Brand Affine" -> 5
-        "Brand Visualizzato" -> 6
-        "Post Salvato" -> 7
-        "your_topics" -> 8
-        "ads_interests" -> 9
+        "Link Visitato" -> 3
+        "Brand Affine" -> 4
+        "Brand Visualizzato" -> 5
+        "Post Salvato" -> 6
+        "your_topics" -> 7
+        "ads_interests" -> 8
         "Luogo di Interesse" -> 99
         else -> 50
     }
@@ -419,7 +423,8 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Verifica se una [ZipEntry] corrisponde a un file .json rilevante per l'estrazione.
-     * Esclude esplicitamente file e directory relativi ad account seguiti, follower e follow request.
+     * Esclude esplicitamente file e directory relativi ad account seguiti, follower, follow request,
+     * profili cercati, profili preferiti, post non di interesse, storie nascoste e suggerimenti rimossi.
      */
     private fun isRelevantEntry(entry: ZipEntry): Boolean {
         if (entry.isDirectory) return false
@@ -436,11 +441,38 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             return false
         }
 
+        // Esclude profili cercati
+        if (name.contains("profile_searches") || name.contains("searches_user")) {
+            return false
+        }
+
+        // Esclude profili preferiti (profiles you have favorited)
+        if (name.contains("favorit")) {
+            return false
+        }
+
+        // Esclude post contrassegnati come non di interesse (posts you are not interested in)
+        if (name.contains("not_interest") || name.contains("not_interested")) {
+            return false
+        }
+
+        // Esclude storie nascoste (hide story from / hide stories from)
+        if (name.contains("hide_stor") || name.contains("hidden_stor")) {
+            return false
+        }
+
+        // Esclude suggerimenti rimossi o ignorati (removed suggestions / dismissed suggestions)
+        if (name.contains("removed_sug") ||
+            name.contains("dismissed_sug") ||
+            name.contains("suggest")
+        ) {
+            return false
+        }
+
         return name.contains("word_or_phrase_searches") ||
-                name.contains("profile_searches") ||
                 name.contains("link_history") ||
                 name.contains("ads_viewed") ||
-                name.contains("posts_you") ||
+                (name.contains("posts_you") && !name.contains("not_interest")) ||
                 name.contains("advertisers_using_your_activity") ||
                 name.contains("saved_posts") ||
                 name.contains("locations_of_interest") ||
@@ -467,24 +499,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                         results.add(RawExtractedItem("Ricerca", rawValue))
                     }
                 }
-            }
-        }
-    }
-
-    /**
-     * 2. Ricerche di profili recenti: searches_user -> title.
-     */
-    private fun parseProfileSearches(root: JsonElement, results: MutableList<RawExtractedItem>) {
-        val rootObj = if (root.isJsonObject) root.asJsonObject else return
-        val searches = rootObj.getAsJsonArray("searches_user") ?: return
-
-        for (item in searches) {
-            if (!item.isJsonObject) continue
-            val rawTitle = item.asJsonObject.get("title")?.let {
-                if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
-            }
-            if (rawTitle != null) {
-                results.add(RawExtractedItem("Profilo Cercato", rawTitle))
             }
         }
     }
