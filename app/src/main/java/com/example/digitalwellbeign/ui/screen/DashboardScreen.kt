@@ -1086,7 +1086,7 @@ fun InterestItemCard(
         "Profilo Cercato" -> Color(0xFFE0F2F1) to Color(0xFF00695C) // Teal / Verde acqua
         "Link Visitato" -> Color(0xFFFFF3E0) to Color(0xFFE65100) // Ambra / Arancio
         "Brand Affine", "Brand Visualizzato" -> Color(0xFFFCE4EC) to Color(0xFFC2185B) // Rosa / Magenta
-        "Post Salvato", "Account Seguito" -> Color(0xFFE8F5E9) to Color(0xFF2E7D32) // Verde
+        "Post Salvato" -> Color(0xFFE8F5E9) to Color(0xFF2E7D32) // Verde
         "Luogo di Interesse" -> Color(0xFFEEEEEE) to Color(0xFF616161) // Grigio
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }

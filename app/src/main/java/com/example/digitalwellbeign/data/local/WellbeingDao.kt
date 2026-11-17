@@ -22,9 +22,12 @@ interface WellbeingDao {
      * Restituisce tutti gli interessi ordinati prioritariamente per categoria di rilevanza
      * (es. Hashtag, Ricerche, Profili cercati, Link visitati, Brand affini prima di Luoghi di Interesse)
      * e secondariamente in ordine alfabetico per topic.
+     * Esclude account seguiti, follower e richieste di follow.
      */
     @Query("""
         SELECT * FROM user_interests 
+        WHERE category NOT IN ('Account Seguito')
+          AND LOWER(category) NOT LIKE '%follow%'
         ORDER BY 
             CASE category
                 WHEN 'Interesse (Hashtag)' THEN 1
@@ -34,9 +37,8 @@ interface WellbeingDao {
                 WHEN 'Brand Affine' THEN 5
                 WHEN 'Brand Visualizzato' THEN 6
                 WHEN 'Post Salvato' THEN 7
-                WHEN 'Account Seguito' THEN 8
-                WHEN 'your_topics' THEN 9
-                WHEN 'ads_interests' THEN 10
+                WHEN 'your_topics' THEN 8
+                WHEN 'ads_interests' THEN 9
                 WHEN 'Luogo di Interesse' THEN 99
                 ELSE 50
             END ASC,
@@ -44,8 +46,19 @@ interface WellbeingDao {
     """)
     fun getAllInterests(): Flow<List<UserInterestEntity>>
 
-    @Query("SELECT COUNT(*) FROM user_interests")
+    @Query("""
+        SELECT COUNT(*) FROM user_interests 
+        WHERE category NOT IN ('Account Seguito')
+          AND LOWER(category) NOT LIKE '%follow%'
+    """)
     suspend fun getInterestsCount(): Int
+
+    @Query("""
+        DELETE FROM user_interests 
+        WHERE category = 'Account Seguito' 
+           OR LOWER(category) LIKE '%follow%'
+    """)
+    suspend fun deleteFollowRelatedInterests(): Int
 
     @Query("DELETE FROM user_interests")
     suspend fun clearAllInterests()

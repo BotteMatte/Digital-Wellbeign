@@ -317,7 +317,7 @@ class GdprZipParserTest {
             zos.write(savedPostsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 7. following.json
+            // 7. following.json, followers_1.json, recent_follow_requests.json (must be completely ignored)
             zos.putNextEntry(ZipEntry("connections/followers_and_following/following.json"))
             val followingJson = """
                 {
@@ -327,6 +327,29 @@ class GdprZipParserTest {
                 }
             """.trimIndent()
             zos.write(followingJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("connections/followers_and_following/followers_1.json"))
+            val followersJson = """
+                [
+                    {
+                        "title": "john_doe",
+                        "string_list_data": [{ "value": "john_doe" }]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(followersJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("connections/followers_and_following/recent_follow_requests.json"))
+            val followRequestsJson = """
+                {
+                    "relationships_recent_follow_requests": [
+                        { "title": "some_requester" }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(followRequestsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
             // 8. locations_of_interest.json
@@ -395,10 +418,12 @@ class GdprZipParserTest {
         assertEquals(1, saved.size)
         assertEquals("Bikepacking", saved.first().topic)
 
-        // 7. Account Seguito
-        val following = result.filter { it.category == "Account Seguito" }
-        assertEquals(1, following.size)
-        assertEquals("Cycling Tips", following.first().topic)
+        // 7. Account Seguiti, Follower e Follow Requests devono essere ignorati
+        val followItems = result.filter { it.category == "Account Seguito" || it.category.contains("follow", ignoreCase = true) }
+        assertTrue(followItems.isEmpty())
+        assertTrue(result.none { it.topic.equals("Cycling Tips", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("John Doe", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Some Requester", ignoreCase = true) })
 
         // 8. Luogo di Interesse
         val luoghi = result.filter { it.category == "Luogo di Interesse" }

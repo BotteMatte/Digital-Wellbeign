@@ -180,9 +180,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                                 entryName.endsWith("saved_posts.json") -> {
                                     parseSavedPosts(jsonElement, rawItems)
                                 }
-                                entryName.endsWith("following.json") -> {
-                                    parseFollowing(jsonElement, rawItems)
-                                }
                                 entryName.endsWith("locations_of_interest.json") ||
                                         entryName.endsWith("profile_based_in.json") -> {
                                     parseLocations(jsonElement, rawItems)
@@ -299,6 +296,10 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         val normalizedByCat = mutableMapOf<String, MutableMap<String, Int>>()
 
         for (item in rawItems) {
+            val lowerCat = item.category.lowercase(Locale.ROOT)
+            if (lowerCat.contains("follow") || lowerCat == "account seguito") {
+                continue
+            }
             val norm = normalizeTopic(item.rawTopic, item.category) ?: continue
             val catMap = normalizedByCat.getOrPut(item.category) { mutableMapOf() }
             catMap[norm] = (catMap[norm] ?: 0) + 1
@@ -378,9 +379,8 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         "Brand Affine" -> 5
         "Brand Visualizzato" -> 6
         "Post Salvato" -> 7
-        "Account Seguito" -> 8
-        "your_topics" -> 9
-        "ads_interests" -> 10
+        "your_topics" -> 8
+        "ads_interests" -> 9
         "Luogo di Interesse" -> 99
         else -> 50
     }
@@ -419,12 +419,22 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Verifica se una [ZipEntry] corrisponde a un file .json rilevante per l'estrazione.
+     * Esclude esplicitamente file e directory relativi ad account seguiti, follower e follow request.
      */
     private fun isRelevantEntry(entry: ZipEntry): Boolean {
         if (entry.isDirectory) return false
         val name = entry.name.lowercase(Locale.ROOT)
         if (!name.endsWith(".json")) return false
         if (name.contains("other_categories_used_to_reach_you")) return false
+
+        // Esclude account seguiti, follower, richieste di follow e cartelle correlate
+        if (name.contains("follow") ||
+            name.contains("follower") ||
+            name.contains("following") ||
+            name.contains("followers_and_following")
+        ) {
+            return false
+        }
 
         return name.contains("word_or_phrase_searches") ||
                 name.contains("profile_searches") ||
@@ -433,7 +443,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 name.contains("posts_you") ||
                 name.contains("advertisers_using_your_activity") ||
                 name.contains("saved_posts") ||
-                name.contains("following") ||
                 name.contains("locations_of_interest") ||
                 name.contains("profile_based_in") ||
                 RELEVANT_KEYWORDS.any { name.contains(it) }
@@ -668,38 +677,7 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         }
     }
 
-    /**
-     * 7. Account seguiti: estrae i profili seguiti (relationships_following -> title).
-     */
-    private fun parseFollowing(root: JsonElement, results: MutableList<RawExtractedItem>) {
-        val array = when {
-            root.isJsonArray -> root.asJsonArray
-            root.isJsonObject -> {
-                root.asJsonObject.getAsJsonArray("relationships_following")
-                    ?: root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
-            }
-            else -> null
-        } ?: return
 
-        for (item in array.take(30)) {
-            if (!item.isJsonObject) continue
-            val obj = item.asJsonObject
-            var profile = obj.get("title")?.let {
-                if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
-            }
-            if (profile == null && obj.has("string_list_data") && obj.get("string_list_data").isJsonArray) {
-                val sld = obj.getAsJsonArray("string_list_data")
-                if (sld.size() > 0 && sld[0].isJsonObject) {
-                    profile = sld[0].asJsonObject.get("value")?.let {
-                        if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
-                    }
-                }
-            }
-            if (profile != null) {
-                results.add(RawExtractedItem("Account Seguito", profile))
-            }
-        }
-    }
 
     /**
      * 8. Luoghi e città.

@@ -44,11 +44,13 @@ class WellbeingRepository(
 
     /**
      * Esegue il parsing in streaming dell'archivio ZIP GDPR all'[uri] specificato,
+     * rimuove eventuali vecchi record legati a follow/follower precedentemente memorizzati,
      * inserisce gli interessi estratti nel database Room tramite il DAO
      * e restituisce il numero di interessi estratti.
      */
     suspend fun importInterestsFromZip(uri: Uri): Int {
         val extractedInterests = parser.parseInterestsFromZip(uri)
+        dao.deleteFollowRelatedInterests()
         dao.insertInterests(extractedInterests)
         return extractedInterests.size
     }
