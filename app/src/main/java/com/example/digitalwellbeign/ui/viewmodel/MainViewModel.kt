@@ -1,16 +1,22 @@
 package com.example.digitalwellbeign.ui.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
+import com.example.digitalwellbeign.data.parser.ZipAutoDetector
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.ActiveSessionTracker
 import com.example.digitalwellbeign.data.telemetry.UsageMonitorService
 import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
+import com.example.digitalwellbeign.data.telemetry.ZipReminderWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Stati UI per il processo di importazione dell'archivio GDPR (.zip).
@@ -31,11 +38,13 @@ sealed interface ImportUiState {
 
 /**
  * ViewModel principale responsabile della gestione dello stato della dashboard,
- * dell'interazione con il WellbeingRepository e del controllo del modulo di telemetria.
+ * dell'interazione con il WellbeingRepository, dello stato di onboarding e del controllo del modulo di telemetria.
  */
 class MainViewModel(
     private val repository: WellbeingRepository,
-    private val usageStatsHelper: UsageStatsHelper? = null
+    private val usageStatsHelper: UsageStatsHelper? = null,
+    private val onboardingPrefs: OnboardingPreferences? = null,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     /**
@@ -53,6 +62,26 @@ class MainViewModel(
      * Stato reattivo dell'operazione di importazione dell'archivio ZIP.
      */
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
+
+    // --- Gestione Stato Asincrono Esportazione GDPR (Fase 1 Asincrona) ---
+
+    private val _exportRequestStatus = MutableStateFlow(
+        onboardingPrefs?.exportRequestStatus ?: ExportRequestStatus.NOT_REQUESTED
+    )
+    val exportRequestStatus: StateFlow<ExportRequestStatus> = _exportRequestStatus.asStateFlow()
+
+    private val _requestTimestamp = MutableStateFlow(
+        onboardingPrefs?.requestTimestamp ?: 0L
+    )
+    val requestTimestamp: StateFlow<Long> = _requestTimestamp.asStateFlow()
+
+    private val _downloadTreeUri = MutableStateFlow(
+        onboardingPrefs?.downloadTreeUri
+    )
+    val downloadTreeUri: StateFlow<String?> = _downloadTreeUri.asStateFlow()
+
+    private val _autoScanMessage = MutableStateFlow<String?>(null)
+    val autoScanMessage: StateFlow<String?> = _autoScanMessage.asStateFlow()
 
     // --- Fase 3 & 4: Telemetria, Scraper e Gatekeeper Proxy ---
 
@@ -154,6 +183,19 @@ class MainViewModel(
 
     init {
         refreshPermissions()
+        syncStateWithDatabase()
+    }
+
+    private fun syncStateWithDatabase() {
+        viewModelScope.launch {
+            interests.collect { list ->
+                if (list.isNotEmpty()) {
+                    onboardingPrefs?.markCompleted()
+                    _exportRequestStatus.value = ExportRequestStatus.COMPLETED
+                    appContext?.let { ZipReminderWorker.cancelReminders(it) }
+                }
+            }
+        }
     }
 
     /**
@@ -162,6 +204,92 @@ class MainViewModel(
     fun refreshPermissions() {
         _hasUsagePermission.value = usageStatsHelper?.hasUsageStatsPermission() ?: false
         _isAccessibilityEnabled.value = usageStatsHelper?.isAccessibilityServiceEnabled() ?: false
+    }
+
+    /**
+     * Avvia la richiesta di export dati GDPR a Meta:
+     * - Salva requestTimestamp
+     * - Imposta stato a WAITING_EMAIL
+     * - Schedula i promemoria WorkManager a 3h e 24h
+     */
+    fun startExportRequest(context: Context) {
+        val now = System.currentTimeMillis()
+        onboardingPrefs?.markRequestWaiting(now)
+        _requestTimestamp.value = now
+        _exportRequestStatus.value = ExportRequestStatus.WAITING_EMAIL
+        ZipReminderWorker.scheduleReminders(context)
+    }
+
+    /**
+     * Memorizza in modo persistente l'Uri della cartella selezionata dall'utente (es. Download).
+     */
+    fun setDownloadTreeUri(context: Context, uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            // Ignora se i permessi sono già stati concessi o gestiti
+        }
+        val uriString = uri.toString()
+        onboardingPrefs?.downloadTreeUri = uriString
+        _downloadTreeUri.value = uriString
+    }
+
+    /**
+     * Esegue la scansione automatica della cartella Download (o dell'albero autorizzato da downloadTreeUri)
+     * alla ricerca dell'archivio instagram*.zip più recente.
+     */
+    fun scanAndAutoImportZip(context: Context, isSilent: Boolean = false) {
+        val treeUriString = _downloadTreeUri.value
+        if (treeUriString.isNullOrBlank()) {
+            if (!isSilent) {
+                _autoScanMessage.value = "Cartella Download non ancora configurata per l'auto-scan."
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val detector = ZipAutoDetector(context)
+            val reqTimestamp = _requestTimestamp.value
+            val targetFile = withContext(Dispatchers.IO) {
+                detector.findLatestInstagramZip(Uri.parse(treeUriString), reqTimestamp)
+            }
+
+            if (targetFile != null) {
+                _autoScanMessage.value = "Trovato archivio: ${targetFile.name}. Importazione in corso..."
+                importGdprZip(targetFile.uri)
+            } else {
+                if (!isSilent) {
+                    _autoScanMessage.value = "Nessun nuovo archivio instagram-*.zip trovato in Download"
+                }
+            }
+        }
+    }
+
+    /**
+     * Se l'utente è in stato WAITING_EMAIL e la cartella Download è configurata,
+     * tenta una scansione silenziosa (chiamata tipicamente in onResume).
+     */
+    fun checkAndPerformSilentAutoScan(context: Context) {
+        if (_exportRequestStatus.value == ExportRequestStatus.WAITING_EMAIL && !_downloadTreeUri.value.isNullOrBlank()) {
+            scanAndAutoImportZip(context, isSilent = true)
+        }
+    }
+
+    /**
+     * Resetta il messaggio informativo dell'auto-scan.
+     */
+    fun clearAutoScanMessage() {
+        _autoScanMessage.value = null
+    }
+
+    /**
+     * Mostra immediatamente la notifica promemoria per test debug.
+     */
+    fun triggerReminderDebug(context: Context) {
+        ZipReminderWorker.showReminderNotification(context)
     }
 
     /**
@@ -212,6 +340,8 @@ class MainViewModel(
     /**
      * Avvia in una coroutine l'importazione dell'archivio GDPR (.zip) dall'[uri] fornito.
      * Aggiorna lo stato in [ImportUiState.Loading], e poi in [ImportUiState.Success] o [ImportUiState.Error].
+     * Al successo (almeno 1 interesse salvato in Room), aggiorna automaticamente lo stato
+     * su COMPLETED e cancella eventuali promemoria pianificati da WorkManager.
      */
     fun importGdprZip(uri: Uri) {
         viewModelScope.launch {
@@ -219,6 +349,11 @@ class MainViewModel(
             try {
                 val count = repository.importInterestsFromZip(uri)
                 _importState.value = ImportUiState.Success(importedCount = count)
+                if (count > 0) {
+                    onboardingPrefs?.markCompleted()
+                    _exportRequestStatus.value = ExportRequestStatus.COMPLETED
+                    appContext?.let { ZipReminderWorker.cancelReminders(it) }
+                }
             } catch (e: Exception) {
                 _importState.value = ImportUiState.Error(
                     message = e.localizedMessage ?: "Errore durante l'importazione dell'archivio ZIP"
@@ -246,32 +381,39 @@ class MainViewModel(
                 UserInterestEntity(category = "ads_interests", topic = "Tecnologia", extractedAt = now)
             )
             repository.insertInterests(mockList)
+            onboardingPrefs?.markCompleted()
+            _exportRequestStatus.value = ExportRequestStatus.COMPLETED
+            appContext?.let { ZipReminderWorker.cancelReminders(it) }
         }
     }
 
     /**
-     * Svuota la tabella degli interessi nel database Room locale.
+     * Svuota la tabella degli interessi nel database Room locale e resetta lo stato a NOT_REQUESTED.
      */
     fun clearInterests() {
         viewModelScope.launch {
             repository.clearAllInterests()
+            onboardingPrefs?.resetStatus()
+            _exportRequestStatus.value = ExportRequestStatus.NOT_REQUESTED
         }
     }
 
     /**
-     * Factory personalizzata per iniettare l'istanza del WellbeingRepository e dell'UsageStatsHelper nel MainViewModel.
+     * Factory personalizzata per iniettare l'istanza del WellbeingRepository, dell'UsageStatsHelper
+     * e dell'OnboardingPreferences nel MainViewModel.
      */
     class Factory(
         private val repository: WellbeingRepository,
-        private val usageStatsHelper: UsageStatsHelper? = null
+        private val usageStatsHelper: UsageStatsHelper? = null,
+        private val onboardingPrefs: OnboardingPreferences? = null,
+        private val appContext: Context? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
-                return MainViewModel(repository, usageStatsHelper) as T
+                return MainViewModel(repository, usageStatsHelper, onboardingPrefs, appContext) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }
 }
-

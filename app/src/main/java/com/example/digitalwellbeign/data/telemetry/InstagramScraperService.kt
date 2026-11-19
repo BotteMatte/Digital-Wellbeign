@@ -16,6 +16,8 @@ import androidx.core.app.NotificationCompat
 import com.example.digitalwellbeign.MainActivity
 import com.example.digitalwellbeign.R
 import com.example.digitalwellbeign.data.local.AppDatabase
+import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -125,8 +127,10 @@ class InstagramScraperService : AccessibilityService() {
 
     /**
      * Guardia per verificare se Instagram è stato aperto direttamente bypassando il nostro launcher.
-     * Se il database Room è vuoto (0 interessi), reindirizza l'utente a MainActivity
-     * per obbligarlo a completare l'onboarding con il caricamento del file .zip.
+     * Se il database Room è vuoto (0 interessi) e lo stato è NOT_REQUESTED, reindirizza l'utente a MainActivity
+     * per obbligarlo a richiedere i dati o caricare il file .zip.
+     * Se invece lo stato è WAITING_EMAIL (Grace Period), non rimanda forzatamente l'utente alla schermata di blocco,
+     * consentendogli di utilizzare Instagram mentre attende l'email da Meta.
      */
     private fun checkDirectInstagramAccessGuard(now: Long) {
         if (hasVerifiedInterests) return
@@ -140,11 +144,15 @@ class InstagramScraperService : AccessibilityService() {
                 if (count > 0) {
                     hasVerifiedInterests = true
                 } else {
-                    val guardIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra("OPEN_DASHBOARD_DIRECTLY", false)
+                    val prefs = OnboardingPreferences(applicationContext)
+                    // Lascia il blocco attivo solo quando lo stato è NOT_REQUESTED
+                    if (prefs.exportRequestStatus == ExportRequestStatus.NOT_REQUESTED) {
+                        val guardIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            putExtra("OPEN_DASHBOARD_DIRECTLY", false)
+                        }
+                        startActivity(guardIntent)
                     }
-                    startActivity(guardIntent)
                 }
             } catch (_: Exception) {
                 // Ignora errori di accesso al DB

@@ -445,6 +445,16 @@ fun DashboardScreen(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Pulsante di debug per testare subito la notifica del promemoria WorkManager
+                        OutlinedButton(
+                            onClick = { viewModel.triggerReminderDebug(context) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("🔔 Test Notifica Promemoria ZIP (WorkManager)")
+                        }
                     }
                 }
             }
