@@ -126,23 +126,18 @@ class GdprZipParserTest {
         val zipData = zipBytesOut.toByteArray()
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipData))
 
-        // Verify categories
-        val yourTopics = result.filter { it.category == "your_topics" }
-        assertEquals(2, yourTopics.size)
-        assertTrue(yourTopics.any { it.topic == "Specialty Coffee And Coffee Culture" })
-        assertTrue(yourTopics.any { it.topic == "Interior Design" })
+        // Verify all topics from your_topics, ads_interests, and recommended_topics are unified under "Interesse (Hashtag)"
+        val unifiedTopics = result.filter { it.category == "Interesse (Hashtag)" }
+        // "Specialty Coffee And Coffee Culture", "Interior Design", "Caffè E Pasticceria", "Technology" (merged across 2 files!), "Rock Music" -> 5 unique compacted items
+        assertEquals(5, unifiedTopics.size)
+        assertTrue(unifiedTopics.any { it.topic == "Specialty Coffee And Coffee Culture" })
+        assertTrue(unifiedTopics.any { it.topic == "Interior Design" })
+        assertTrue(unifiedTopics.any { it.topic == "Caffè E Pasticceria" })
+        assertTrue(unifiedTopics.any { it.topic == "Technology" })
+        assertTrue(unifiedTopics.any { it.topic == "Rock Music" })
 
-        // Verify ads_interests with mojibake fix
-        val adsInterests = result.filter { it.category == "ads_interests" }
-        assertEquals(2, adsInterests.size)
-        assertTrue(adsInterests.any { it.topic == "Caffè E Pasticceria" })
-        assertTrue(adsInterests.any { it.topic == "Technology" })
-
-        // Verify recommended_topics deduplication
-        val recommended = result.filter { it.category == "recommended_topics" }
-        assertEquals(2, recommended.size) // "Technology" and "Rock music", duplicate "technology" removed
-        assertTrue(recommended.any { it.topic.equals("Technology", ignoreCase = true) })
-        assertTrue(recommended.any { it.topic == "Rock Music" })
+        // Verify cross-file deduplication: "Technology" appeared 3 times total (1 in ads_interests + 2 in recommended_topics), so it must be ranked 1st!
+        assertEquals("Technology", unifiedTopics.first().topic)
 
         // Verify irrelevant file was ignored
         assertTrue(result.none { it.category == "chats" })
@@ -159,28 +154,24 @@ class GdprZipParserTest {
         if (sampleZip != null) {
             val result = parser.parseInterestsFromStream(sampleZip.inputStream())
 
-            // Verify your_topics
-            val yourTopics = result.filter { it.category == "your_topics" }
-            assertEquals(10, yourTopics.size)
-            assertTrue(yourTopics.any { it.topic == "Mountain Bike (MTB)" })
-            assertTrue(yourTopics.any { it.topic == "Ciclismo su Strada" })
-            assertTrue(yourTopics.any { it.topic == "Intelligenza Artificiale" })
-            assertTrue(yourTopics.any { it.topic == "Fotografia Paesaggistica" })
-            assertTrue(yourTopics.any { it.topic == "Città Da Visitare" }) // Mojibake decoded properly
-            assertTrue(yourTopics.any { it.topic == "Sviluppo Software" })
-            assertTrue(yourTopics.any { it.topic == "Cucina Italiana" })
-            assertTrue(yourTopics.any { it.topic == "Viaggi E Natura" })
-            assertTrue(yourTopics.any { it.topic == "Cinema E Serie Tv" })
-            assertTrue(yourTopics.any { it.topic == "Musica Indie Rock" })
-
-            // Verify ads_interests
-            val adsInterests = result.filter { it.category == "ads_interests" }
-            assertEquals(5, adsInterests.size)
-            assertTrue(adsInterests.any { it.topic == "E-commerce E Shopping" })
-            assertTrue(adsInterests.any { it.topic == "Fitness E Benessere" })
-            assertTrue(adsInterests.any { it.topic == "Gadget E Smartphone" })
-            assertTrue(adsInterests.any { it.topic == "Scarpe Da Running" })
-            assertTrue(adsInterests.any { it.topic == "Caffè Di Specialità" }) // Mojibake decoded properly
+            // Verify all topics from your_topics and ads_interests are unified into "Interesse (Hashtag)"
+            val unifiedInterests = result.filter { it.category == "Interesse (Hashtag)" }
+            assertEquals(15, unifiedInterests.size)
+            assertTrue(unifiedInterests.any { it.topic == "Mountain Bike (MTB)" })
+            assertTrue(unifiedInterests.any { it.topic == "Ciclismo su Strada" })
+            assertTrue(unifiedInterests.any { it.topic == "Intelligenza Artificiale" })
+            assertTrue(unifiedInterests.any { it.topic == "Fotografia Paesaggistica" })
+            assertTrue(unifiedInterests.any { it.topic == "Città Da Visitare" }) // Mojibake decoded properly
+            assertTrue(unifiedInterests.any { it.topic == "Sviluppo Software" })
+            assertTrue(unifiedInterests.any { it.topic == "Cucina Italiana" })
+            assertTrue(unifiedInterests.any { it.topic == "Viaggi E Natura" })
+            assertTrue(unifiedInterests.any { it.topic == "Cinema E Serie Tv" })
+            assertTrue(unifiedInterests.any { it.topic == "Musica Indie Rock" })
+            assertTrue(unifiedInterests.any { it.topic == "E-commerce E Shopping" })
+            assertTrue(unifiedInterests.any { it.topic == "Fitness E Benessere" })
+            assertTrue(unifiedInterests.any { it.topic == "Gadget E Smartphone" })
+            assertTrue(unifiedInterests.any { it.topic == "Scarpe Da Running" })
+            assertTrue(unifiedInterests.any { it.topic == "Caffè Di Specialità" }) // Mojibake decoded properly
 
             // Verify total
             assertEquals(15, result.size)
@@ -194,7 +185,7 @@ class GdprZipParserTest {
     fun testParseRealMetaStructures() {
         val zipBytesOut = ByteArrayOutputStream()
         ZipOutputStream(zipBytesOut).use { zos ->
-            // 1. word_or_phrase_searches.json
+            // 1. word_or_phrase_searches.json (must be completely excluded)
             zos.putNextEntry(ZipEntry("logged_information/recent_searches/word_or_phrase_searches.json"))
             val searchesJson = """
                 {
@@ -202,7 +193,7 @@ class GdprZipParserTest {
                         {
                             "string_map_data": {
                                 "Search": {
-                                    "value": "Gravel bike",
+                                    "value": "Ricerca Esclusa",
                                     "timestamp": 1718000000
                                 }
                             }
@@ -264,7 +255,7 @@ class GdprZipParserTest {
             zos.write(removedSuggestionsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 3. link_history.json
+            // 3. link_history.json (1st priority: Aziende / Siti Visitati)
             zos.putNextEntry(ZipEntry("logged_information/link_history/link_history.json"))
             val linkHistoryJson = """
                 [
@@ -289,7 +280,7 @@ class GdprZipParserTest {
             zos.write(linkHistoryJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 4. ads_viewed.json
+            // 4. ads_viewed.json (2nd priority: Hashtag, 3rd priority: Titolare -> Brand & Inserzionisti)
             zos.putNextEntry(ZipEntry("ads_information/ads_and_topics/ads_viewed.json"))
             val adsViewedJson = """
                 [
@@ -323,7 +314,7 @@ class GdprZipParserTest {
             zos.write(adsViewedJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 5. advertisers_using_your_activity_or_information.json
+            // 5. advertisers_using_your_activity_or_information.json (3rd priority: Brand & Inserzionisti)
             zos.putNextEntry(ZipEntry("ads_information/instagram_ads_and_businesses/advertisers_using_your_activity_or_information.json"))
             val advertisersJson = """
                 [
@@ -343,7 +334,7 @@ class GdprZipParserTest {
             zos.write(advertisersJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 6. saved_posts.json
+            // 6. saved_posts.json (must be completely excluded)
             zos.putNextEntry(ZipEntry("your_instagram_activity/saved/saved_posts.json"))
             val savedPostsJson = """
                 [
@@ -388,17 +379,28 @@ class GdprZipParserTest {
             zos.write(followRequestsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 8. locations_of_interest.json
+            // 8. locations_of_interest.json & profile_based_in.json (4th priority: Luogo di Interesse per attività in zona)
             zos.putNextEntry(ZipEntry("personal_information/information_about_you/locations_of_interest.json"))
             val locationsJson = """
                 {
                     "locations": [
-                        { "value": "Bologna" },
-                        { "value": "Firenze" }
+                        { "value": "Firenze" },
+                        { "value": "Bologna" }
                     ]
                 }
             """.trimIndent()
             zos.write(locationsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("personal_information/information_about_you/profile_based_in.json"))
+            val profileBasedInJson = """
+                {
+                    "profile_based_in": [
+                        { "value": "Bologna, Italy" }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(profileBasedInJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
             // 9. other_categories_used_to_reach_you.json (must be completely ignored)
@@ -417,10 +419,11 @@ class GdprZipParserTest {
 
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
 
-        // 1. Ricerca
-        val ricerche = result.filter { it.category == "Ricerca" }
-        assertEquals(1, ricerche.size)
-        assertEquals("Gravel Bike", ricerche.first().topic)
+        // 1. Ricerca e Post Salvato devono essere completamente esclusi
+        assertTrue(result.none { it.category == "Ricerca" })
+        assertTrue(result.none { it.category == "Post Salvato" })
+        assertTrue(result.none { it.topic.equals("Ricerca Esclusa", ignoreCase = true) })
+        assertTrue(result.none { it.topic.equals("Bikepacking", ignoreCase = true) })
 
         // 2. Profili Cercati, Preferiti, Post non di interesse, Storie nascoste e Suggerimenti rimossi devono essere ignorati
         assertTrue(result.none { it.category == "Profilo Cercato" })
@@ -434,47 +437,40 @@ class GdprZipParserTest {
         assertTrue(result.none { it.topic.equals("Hidden Story User", ignoreCase = true) })
         assertTrue(result.none { it.topic.equals("Removed Suggestion User", ignoreCase = true) })
 
-        // 3. Link Visitato (verifying that "Centro assistenza Instagram" was filtered out)
+        // 3. Link Visitato (1° posto in assoluto nella lista ordinata, "Centro assistenza Instagram" filtrato)
         val linkVisitati = result.filter { it.category == "Link Visitato" }
         assertEquals(1, linkVisitati.size)
         assertEquals("Colnago V4rs Recensione", linkVisitati.first().topic)
+        assertEquals("Link Visitato", result.first().category)
 
-        // 4. Inserzioni: Hashtag (verifying that "#" is cleaned, mapped to cluster, and "perte" is filtered out)
+        // 4. Inserzioni: Hashtag (2° posto nella gerarchia)
         val hashtags = result.filter { it.category == "Interesse (Hashtag)" }
         assertEquals(1, hashtags.size)
         assertEquals("Ciclismo su Strada", hashtags.first().topic)
 
-        // 4b. Brand Visualizzato (suffix "Racing" removed)
-        val brandVisualizzati = result.filter { it.category == "Brand Visualizzato" }
-        assertEquals(1, brandVisualizzati.size)
-        assertEquals("Rapha", brandVisualizzati.first().topic)
+        // 5. Brand & Inserzionisti (3° posto: unifica Titolare di ads_viewed e advertisers_using_your_activity)
+        val brands = result.filter { it.category == "Brand & Inserzionisti" }
+        assertEquals(3, brands.size)
+        assertTrue(brands.any { it.topic == "Rapha" })
+        assertTrue(brands.any { it.topic == "Specialized" })
+        assertTrue(brands.any { it.topic == "Strava" })
+        assertTrue(brands.none { it.topic.contains("S.R.L.") })
 
-        // 5. Brand Affine (verifying that SRL agency noise was discarded and suffixes cleaned)
-        val brandAffini = result.filter { it.category == "Brand Affine" }
-        assertEquals(2, brandAffini.size)
-        assertTrue(brandAffini.any { it.topic == "Specialized" })
-        assertTrue(brandAffini.any { it.topic == "Strava" })
-        assertTrue(brandAffini.none { it.topic.contains("S.R.L.") })
-
-        // 6. Post Salvato
-        val saved = result.filter { it.category == "Post Salvato" }
-        assertEquals(1, saved.size)
-        assertEquals("Bikepacking", saved.first().topic)
-
-        // 7. Account Seguiti, Follower e Follow Requests devono essere ignorati
+        // 6. Account Seguiti, Follower e Follow Requests devono essere ignorati
         val followItems = result.filter { it.category == "Account Seguito" || it.category.contains("follow", ignoreCase = true) }
         assertTrue(followItems.isEmpty())
         assertTrue(result.none { it.topic.equals("Cycling Tips", ignoreCase = true) })
         assertTrue(result.none { it.topic.equals("John Doe", ignoreCase = true) })
         assertTrue(result.none { it.topic.equals("Some Requester", ignoreCase = true) })
 
-        // 8. Luogo di Interesse
+        // 7. Luogo di Interesse (Bologna e Bologna, Italy accorpati in "Bologna" e ordinati prima di "Firenze" grazie a profile_based_in)
         val luoghi = result.filter { it.category == "Luogo di Interesse" }
         assertEquals(2, luoghi.size)
-        assertTrue(luoghi.any { it.topic == "Bologna" })
-        assertTrue(luoghi.any { it.topic == "Firenze" })
+        assertEquals("Bologna", luoghi[0].topic)
+        assertEquals("Firenze", luoghi[1].topic)
+        assertTrue(luoghi[0].extractedAt > luoghi[1].extractedAt)
 
-        // 9. Ensure technical noise was completely ignored
+        // 8. Ensure technical noise was completely ignored
         assertTrue(result.none { it.topic.contains("Wi-Fi") || it.topic.contains("Facebook access") })
     }
 
@@ -541,45 +537,130 @@ class GdprZipParserTest {
     fun testFrequencyOrderingAndPrefixDeduplication() {
         val zipBytesOut = ByteArrayOutputStream()
         ZipOutputStream(zipBytesOut).use { zos ->
-            zos.putNextEntry(ZipEntry("logged_information/recent_searches/word_or_phrase_searches.json"))
-            val searchesJson = """
-                {
-                    "searches_keyword": [
-                        { "string_map_data": { "Search": { "value": "mtb" } } },
-                        { "string_map_data": { "Search": { "value": "mtblove" } } },
-                        { "string_map_data": { "Search": { "value": "mtblife" } } },
-                        { "string_map_data": { "Search": { "value": "Gravel bike" } } },
-                        { "string_map_data": { "Search": { "value": "Decathlon" } } },
-                        { "string_map_data": { "Search": { "value": "Decathlon Italia" } } }
-                    ]
-                }
+            zos.putNextEntry(ZipEntry("ads_information/ads_and_topics/ads_viewed.json"))
+            val adsJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "title": "Hashtag",
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "label": "Nome", "value": "#mtb" },
+                                            { "label": "Nome", "value": "#mtblove" },
+                                            { "label": "Nome", "value": "#mtblife" },
+                                            { "label": "Nome", "value": "#gravelbike" },
+                                            { "label": "Nome", "value": "#decathlon" },
+                                            { "label": "Nome", "value": "#decathlon_italia" }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
             """.trimIndent()
-            zos.write(searchesJson.toByteArray(Charsets.UTF_8))
+            zos.write(adsJson.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
         }
 
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
-        val searches = result.filter { it.category == "Ricerca" }
+        val hashtags = result.filter { it.category == "Interesse (Hashtag)" }
 
         // 1. Verifichiamo che i 3 elementi MTB siano confluiti tutti in un'unica entità
-        val mtbItem = searches.firstOrNull { it.topic == "Mountain Bike (MTB)" }
+        val mtbItem = hashtags.firstOrNull { it.topic == "Mountain Bike (MTB)" }
         assertTrue(mtbItem != null)
 
         // 2. Verifichiamo che Decathlon e Decathlon Italia siano stati accorpati sotto "Decathlon"
-        val decathlonItem = searches.firstOrNull { it.topic == "Decathlon" }
+        val decathlonItem = hashtags.firstOrNull { it.topic == "Decathlon" }
         assertTrue(decathlonItem != null)
-        assertTrue(searches.none { it.topic == "Decathlon Italia" })
+        assertTrue(hashtags.none { it.topic == "Decathlon Italia" })
 
         // 3. Verifichiamo che l'elemento più frequente (MTB con 3 occorrenze) abbia extractedAt maggiore di Decathlon (2) e Gravel (1)
-        val gravelItem = searches.firstOrNull { it.topic == "Gravel Bike" }
+        val gravelItem = hashtags.firstOrNull { it.topic == "Gravel Bike" }
         assertTrue(gravelItem != null)
 
         assertTrue(mtbItem!!.extractedAt > decathlonItem!!.extractedAt)
         assertTrue(decathlonItem.extractedAt > gravelItem!!.extractedAt)
 
         // Poiché i risultati sono ordinati per extractedAt decrescente, MTB deve essere il primo
-        assertEquals("Mountain Bike (MTB)", searches[0].topic)
-        assertEquals("Decathlon", searches[1].topic)
-        assertEquals("Gravel Bike", searches[2].topic)
+        assertEquals("Mountain Bike (MTB)", hashtags[0].topic)
+        assertEquals("Decathlon", hashtags[1].topic)
+        assertEquals("Gravel Bike", hashtags[2].topic)
+    }
+
+    @Test
+    fun testCrossCategoryCompactionAndPriorityPromotion() {
+        val zipBytesOut = ByteArrayOutputStream()
+        ZipOutputStream(zipBytesOut).use { zos ->
+            // 1. link_history.json: l'utente visita 2 pagine di Colnago e 1 di Specialized
+            zos.putNextEntry(ZipEntry("logged_information/link_history/link_history.json"))
+            val linkHistoryJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "label": "Titolo della pagina del sito web che hai visitato",
+                                "value": "Colnago V4Rs Recensione | Colnago.com"
+                            }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            {
+                                "label": "Titolo della pagina del sito web che hai visitato",
+                                "value": "Colnago C68 Road Bike"
+                            }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            {
+                                "label": "Titolo della pagina del sito web che hai visitato",
+                                "value": "Nuova Specialized Tarmac SL8"
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(linkHistoryJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 2. advertisers_using_your_activity_or_information.json: Specialized e Garmin sono anche inserzionisti
+            zos.putNextEntry(ZipEntry("ads_information/instagram_ads_and_businesses/advertisers_using_your_activity_or_information.json"))
+            val advertisersJson = """
+                [
+                    {
+                        "label_values": [
+                            {
+                                "vec": [
+                                    { "value": "Specialized Bicycles" },
+                                    { "value": "Garmin Italia" }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(advertisersJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
+
+        // Le 2 pagine di Colnago ("Colnago V4Rs Recensione" e "Colnago C68 Road Bike") devono essersi accorpate in "Colnago" sotto "Link Visitato"
+        val links = result.filter { it.category == "Link Visitato" }
+        assertTrue(links.any { it.topic == "Colnago" })
+
+        // "Nuova Specialized Tarmac SL8" (Link Visitato) e "Specialized Bicycles" (Brand & Inserzionisti)
+        // devono essersi fusi in un'unica voce "Specialized" promossa a "Link Visitato" (1° priorità)!
+        assertTrue(links.any { it.topic == "Specialized" })
+        assertEquals(1, result.count { it.topic == "Specialized" })
+
+        // "Garmin" resta in "Brand & Inserzionisti" perché non è mai stato visitato come link
+        val brands = result.filter { it.category == "Brand & Inserzionisti" }
+        assertEquals(1, brands.size)
+        assertEquals("Garmin", brands.first().topic)
     }
 }

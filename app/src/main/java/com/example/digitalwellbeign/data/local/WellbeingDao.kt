@@ -19,40 +19,58 @@ interface WellbeingDao {
     suspend fun insertInterests(interests: List<UserInterestEntity>)
 
     /**
-     * Restituisce tutti gli interessi ordinati prioritariamente per categoria di rilevanza
-     * (es. Hashtag, Ricerche, Link visitati, Brand affini prima di Luoghi di Interesse)
-     * e secondariamente in ordine alfabetico per topic.
-     * Esclude account seguiti, profili cercati, preferiti, post non di interesse, storie nascoste e suggerimenti.
+     * Restituisce tutti gli interessi compattati ordinati prioritariamente secondo la gerarchia di importanza:
+     * 1° Link Visitato (aziende e siti visitati attivamente dall'utente)
+     * 2° Interesse (Hashtag) (hashtag e topic tematici)
+     * 3° Brand & Inserzionisti (aziende che hanno già fatto pubblicità sul profilo)
+     * 99° Luogo di Interesse (zona geografica dell'utente per future raccomandazioni di attività locali)
+     * All'interno di ciascuna categoria ordina per rilevanza/punteggio decrescente (extractedAt DESC) e poi alfabeticamente.
+     * Esclude Ricerche, Post Salvati, Account seguiti, Profili cercati, Preferiti, Post non di interesse, Storie nascoste e Suggerimenti.
      */
     @Query("""
         SELECT * FROM user_interests 
-        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato')
+        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato')
           AND LOWER(category) NOT LIKE '%follow%'
+          AND LOWER(category) NOT LIKE '%search%'
+          AND LOWER(category) NOT LIKE '%saved%'
           AND LOWER(category) NOT LIKE '%favorit%'
           AND LOWER(category) NOT LIKE '%not_interest%'
           AND LOWER(category) NOT LIKE '%hide_stor%'
           AND LOWER(category) NOT LIKE '%suggest%'
         ORDER BY 
             CASE category
-                WHEN 'Interesse (Hashtag)' THEN 1
-                WHEN 'Ricerca' THEN 2
-                WHEN 'Link Visitato' THEN 3
+                WHEN 'Link Visitato' THEN 1
+                WHEN 'Interesse (Hashtag)' THEN 2
+                WHEN 'Brand & Inserzionisti' THEN 3
                 WHEN 'Brand Affine' THEN 4
                 WHEN 'Brand Visualizzato' THEN 5
-                WHEN 'Post Salvato' THEN 6
-                WHEN 'your_topics' THEN 7
-                WHEN 'ads_interests' THEN 8
+                WHEN 'your_topics' THEN 6
+                WHEN 'ads_interests' THEN 7
                 WHEN 'Luogo di Interesse' THEN 99
                 ELSE 50
             END ASC,
+            extractedAt DESC,
             topic ASC
     """)
     fun getAllInterests(): Flow<List<UserInterestEntity>>
 
+    /**
+     * Restituisce esclusivamente i luoghi e le città di interesse dell'utente ordinati per rilevanza
+     * (con la posizione base del profilo al primo posto), pronti per consigliare attività vicine alla zona dell'utente.
+     */
+    @Query("""
+        SELECT * FROM user_interests 
+        WHERE category = 'Luogo di Interesse'
+        ORDER BY extractedAt DESC, topic ASC
+    """)
+    fun getLocationsOfInterest(): Flow<List<UserInterestEntity>>
+
     @Query("""
         SELECT COUNT(*) FROM user_interests 
-        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato')
+        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato')
           AND LOWER(category) NOT LIKE '%follow%'
+          AND LOWER(category) NOT LIKE '%search%'
+          AND LOWER(category) NOT LIKE '%saved%'
           AND LOWER(category) NOT LIKE '%favorit%'
           AND LOWER(category) NOT LIKE '%not_interest%'
           AND LOWER(category) NOT LIKE '%hide_stor%'
@@ -62,8 +80,10 @@ interface WellbeingDao {
 
     @Query("""
         DELETE FROM user_interests 
-        WHERE category IN ('Account Seguito', 'Profilo Cercato') 
+        WHERE category IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato') 
            OR LOWER(category) LIKE '%follow%'
+           OR LOWER(category) LIKE '%search%'
+           OR LOWER(category) LIKE '%saved%'
            OR LOWER(category) LIKE '%favorit%'
            OR LOWER(category) LIKE '%not_interest%'
            OR LOWER(category) LIKE '%hide_stor%'

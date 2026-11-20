@@ -17,9 +17,15 @@ class WellbeingRepository(
 ) {
 
     /**
-     * Flusso reattivo con l'elenco di tutti gli interessi ordinati alfabeticamente.
+     * Flusso reattivo con l'elenco di tutti gli interessi compattati e ordinati per priorità e rilevanza.
      */
     val allInterests: Flow<List<UserInterestEntity>> = dao.getAllInterests()
+
+    /**
+     * Flusso reattivo con i soli luoghi di interesse dell'utente (ordinati a partire dalla zona/città principale),
+     * predisposto per consigliare in futuro attività vicine alla zona dell'utente.
+     */
+    val locationsOfInterest: Flow<List<UserInterestEntity>> = dao.getLocationsOfInterest()
 
     /**
      * Inserisce una lista di interessi ignorando i duplicati già memorizzati su disco.
@@ -43,15 +49,17 @@ class WellbeingRepository(
     }
 
     /**
-     * Esegue il parsing in streaming dell'archivio ZIP GDPR all'[uri] specificato,
-     * rimuove eventuali vecchi record indesiderati memorizzati in precedenza,
-     * inserisce gli interessi estratti nel database Room tramite il DAO
-     * e restituisce il numero di interessi estratti.
+     * Esegue il parsing in streaming e il compattamento cross-categoria dell'archivio ZIP GDPR all'[uri] specificato,
+     * sostituisce eventuali vecchi record frammentati e restituisce il numero di interessi compattati estratti.
      */
     suspend fun importInterestsFromZip(uri: Uri): Int {
         val extractedInterests = parser.parseInterestsFromZip(uri)
-        dao.deleteUnwantedInterests()
-        dao.insertInterests(extractedInterests)
+        if (extractedInterests.isNotEmpty()) {
+            dao.clearAllInterests()
+            dao.insertInterests(extractedInterests)
+        } else {
+            dao.deleteUnwantedInterests()
+        }
         return extractedInterests.size
     }
 

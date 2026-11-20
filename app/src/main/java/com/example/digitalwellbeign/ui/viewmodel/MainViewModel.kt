@@ -370,15 +370,16 @@ class MainViewModel(
     }
 
     /**
-     * Inserisce 3 interessi mock nel database Room locale per testare persistenza e reattività del Flow.
+     * Inserisce interessi mock compattati nel database Room locale per testare persistenza e reattività del Flow.
      */
     fun insertMockInterests() {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val mockList = listOf(
-                UserInterestEntity(category = "ads_interests", topic = "Mountain Bike", extractedAt = now),
-                UserInterestEntity(category = "your_topics", topic = "Fotografia", extractedAt = now),
-                UserInterestEntity(category = "ads_interests", topic = "Tecnologia", extractedAt = now)
+                UserInterestEntity(category = "Link Visitato", topic = "Colnago", extractedAt = now + 15_000L),
+                UserInterestEntity(category = "Interesse (Hashtag)", topic = "Mountain Bike (MTB)", extractedAt = now + 12_000L),
+                UserInterestEntity(category = "Brand & Inserzionisti", topic = "Specialized", extractedAt = now + 6_000L),
+                UserInterestEntity(category = "Luogo di Interesse", topic = "Bologna", extractedAt = now + 5_000L)
             )
             repository.insertInterests(mockList)
             onboardingPrefs?.markCompleted()

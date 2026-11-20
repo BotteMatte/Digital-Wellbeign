@@ -26,6 +26,11 @@ import java.util.zip.ZipInputStream
 class GdprZipParser(private val contentResolver: ContentResolver) {
 
     companion object {
+        const val CATEGORY_LINK_VISITATO = "Link Visitato"
+        const val CATEGORY_HASHTAG = "Interesse (Hashtag)"
+        const val CATEGORY_BRAND = "Brand & Inserzionisti"
+        const val CATEGORY_LOCATION = "Luogo di Interesse"
+
         /**
          * Parole chiave per identificare i file JSON rilevanti in fallback o percorsi noti.
          */
@@ -54,18 +59,24 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         )
 
         /**
-         * Hashtag generici o pubblicitari da scartare sempre.
+         * Hashtag generici o pubblicitari privi di valore semantico da scartare sempre.
          */
         private val GENERIC_HASHTAGS = setOf(
-            "adv", "ad", "perte", "foryou", "fyp", "viral", "reels", "reel", "post",
-            "instagram", "ig", "sponsorizzato", "sponsored", "like", "follow", "love"
+            "adv", "ad", "ads", "perte", "foryou", "foryoupage", "fyp", "viral", "viralvideos",
+            "viralpost", "reels", "reel", "reelsinstagram", "reelitfeelit", "reelsvideo",
+            "post", "instagram", "ig", "insta", "instagood", "instadaily", "instalike",
+            "instamood", "sponsorizzato", "sponsored", "supplied", "gifted", "like", "likes",
+            "likeforlikes", "like4like", "follow", "followme", "followforfollow", "f4f",
+            "love", "photooftheday", "picoftheday", "explore", "explorepage", "esplora",
+            "trending", "trend", "new", "newpost", "bestoftheday", "happy", "smile",
+            "me", "cute", "tbt", "repost", "bhfyp", "ootd"
         )
 
         /**
          * Parole chiave per identificare brand e inserzionisti di interesse (sport, outdoor, passioni, brand noti).
          */
         private val BRAND_AFFINE_REGEX = Regex(
-            """\b(bike|cycling|ciclismo|sport|endurance|outdoor|run|climb|ski|colnago|pinarello|specialized|canyon|trek|giant|orbea|wilier|rapha|castelli|assos|siroko|strava|garmin|whoop|decathlon|arc'?teryx|north face|la sportiva|weroad|football|calcio|f1|motorsport|ducati|moto|gym|fitness|trail|hiking|salomon|oakley|nike|adidas|puma)\b""",
+            """\b(bike|cycling|ciclismo|sport|endurance|outdoor|run|climb|ski|colnago|pinarello|specialized|canyon|trek|giant|orbea|wilier|bianchi|scott|bmc|cervelo|factor|rapha|castelli|assos|siroko|pas normal|maap|gobik|santini|alé|strava|garmin|whoop|wahoo|magene|elite|decathlon|arc'?teryx|north face|la sportiva|salomon|salewa|patagonia|weroad|football|calcio|f1|motorsport|ducati|ferrari|moto|gym|fitness|trail|hiking|oakley|poc|kask|met|fizik|selle italia|shimano|sram|campagnolo|vittoria|pirelli|continental|nike|adidas|puma|asics|hoka|saucony|brooks|enervit|namedsport|maurten)\b""",
             RegexOption.IGNORE_CASE
         )
 
@@ -95,14 +106,17 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             "terms of service",
             "termini di servizio",
             "accesso a facebook",
-            "accesso al dispositivo"
+            "accesso al dispositivo",
+            "login",
+            "account center",
+            "centro gestione account"
         )
 
         /**
-         * Suffissi comuni da rimuovere per estrarre la forma base più pulita.
+         * Suffissi comuni di brand, pagine social o domini da rimuovere per estrarre la forma base più pulita.
          */
         private val COMMON_SUFFIX_REGEX = Regex(
-            """(?:\s+|_|-)(?:official|italia|italy|it|world|club|life|love|prep|style|pics|photos|photography|racing|apparel|bicycles|bikes|bike)$""",
+            """(?:\s+|_|-)(?:official|italia|italy|it|eu|europe|global|world|club|team|store|shop|online|life|love|prep|style|pics|photos|photography|racing|apparel|bicycles|bikes|bike|cycling|sport|sports|wear|gear|tech)$""",
             RegexOption.IGNORE_CASE
         )
 
@@ -110,18 +124,40 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
          * Set di suffissi comuni per la deduplicazione e accorpamento prefissi.
          */
         private val COMMON_SUFFIXES_SET = setOf(
-            "official", "italia", "italy", "it", "world", "club", "life", "love",
-            "prep", "style", "pics", "photos", "photography", "racing", "apparel",
-            "bicycles", "bikes", "bike"
+            "official", "italia", "italy", "it", "eu", "europe", "global", "world",
+            "club", "team", "store", "shop", "online", "life", "love", "prep", "style",
+            "pics", "photos", "photography", "racing", "apparel", "bicycles", "bikes",
+            "bike", "cycling", "sport", "sports", "wear", "gear", "tech"
+        )
+
+        /**
+         * Parole generiche iniziali che non devono fungere da prefisso di brand nell'accorpamento automatico multi-voce.
+         */
+        private val GENERIC_LEADING_WORDS = setOf(
+            "città", "citta", "caffè", "caffe", "scarpe", "viaggi", "cucina", "cinema",
+            "musica", "fitness", "gadget", "sviluppo", "fotografia", "intelligenza",
+            "specialty", "interior", "ecommerce", "e-commerce", "mountain", "ciclismo",
+            "smart", "triathlon", "endurance", "running", "outdoor", "nuova", "nuovo",
+            "best", "free", "good", "home", "page", "site", "sito", "blog", "news"
         )
     }
 
     /**
-     * Rappresenta un'istanza grezza estratta dai file JSON prima della normalizzazione semantica.
+     * Rappresenta un'istanza grezza estratta dai file JSON prima della normalizzazione e del compattamento globale.
      */
     private data class RawExtractedItem(
         val category: String,
-        val rawTopic: String
+        val rawTopic: String,
+        val weight: Int = 1
+    )
+
+    /**
+     * Accumulatore per il compattamento cross-categoria di un topic/azienda.
+     */
+    private data class TopicAccumulator(
+        var totalScore: Int,
+        var bestCategory: String,
+        var occurrences: Int
     )
 
     /**
@@ -142,7 +178,7 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Esegue il parsing in streaming da un [InputStream] ZIP aperto,
-     * applicando la normalizzazione semantica e la deduplicazione per frequenza/rilevanza.
+     * applicando la normalizzazione semantica e il compattamento cross-categoria per rilevanza.
      */
     fun parseInterestsFromStream(inputStream: InputStream): List<UserInterestEntity> {
         val rawItems = mutableListOf<RawExtractedItem>()
@@ -160,9 +196,6 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                             val jsonElement = JsonParser.parseString(jsonContent)
 
                             when {
-                                entryName.endsWith("word_or_phrase_searches.json") -> {
-                                    parseWordOrPhraseSearches(jsonElement, rawItems)
-                                }
                                 entryName.endsWith("link_history.json") -> {
                                     parseLinkHistory(jsonElement, rawItems)
                                 }
@@ -174,19 +207,26 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                                 entryName.endsWith("advertisers_using_your_activity_or_information.json") -> {
                                     parseAdvertisers(jsonElement, rawItems)
                                 }
-                                entryName.endsWith("saved_posts.json") -> {
-                                    parseSavedPosts(jsonElement, rawItems)
-                                }
                                 entryName.endsWith("locations_of_interest.json") ||
                                         entryName.endsWith("profile_based_in.json") -> {
-                                    parseLocations(jsonElement, rawItems)
+                                    val isPrimaryLocation = entryName.endsWith("profile_based_in.json")
+                                    parseLocations(jsonElement, rawItems, isPrimaryLocation)
                                 }
                                 else -> {
-                                    // Fallback per your_topics.json, ads_interests.json, ecc.
-                                    val category = extractCategory(entry.name)
+                                    // Unifica your_topics.json, ads_interests.json, recommended_topics.json
+                                    // nella macro-categoria "Interesse (Hashtag)" per evitare frammentazione
+                                    val rawFileCat = extractCategory(entry.name)
                                     val topics = mutableListOf<String>()
-                                    extractTopics(jsonElement, category, topics)
-                                    topics.forEach { rawItems.add(RawExtractedItem(category, it)) }
+                                    extractTopics(jsonElement, rawFileCat, topics)
+                                    topics.forEach {
+                                        rawItems.add(
+                                            RawExtractedItem(
+                                                category = CATEGORY_HASHTAG,
+                                                rawTopic = it,
+                                                weight = 3
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         } catch (_: Exception) {
@@ -201,17 +241,22 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             // Gestione di stream ZIP corrotti o interrotti prematuramente
         }
 
-        // --- LAYER DI NORMALIZZAZIONE E DEDUPLICAZIONE SEMANTICA PER FREQUENZA ---
+        // --- LAYER DI NORMALIZZAZIONE E COMPATTAMENTO GLOBALE CROSS-CATEGORIA ---
         return processAndDeduplicate(rawItems, now)
     }
 
     /**
      * Normalizza un topic testuale mappandolo al cluster semantico canonico appropriato
-     * o ripulendolo da hashtag, emoji e suffissi ridondanti.
+     * o ripulendolo da hashtag, emoji, separatori di titoli web e suffissi ridondanti.
      */
     fun normalizeTopic(rawTopic: String, category: String): String? {
         val fixed = fixMetaEncoding(rawTopic)
-        val cleaned = cleanRawString(fixed)
+        val preCleaned = if (category == CATEGORY_LINK_VISITATO) {
+            cleanVisitedLinkTitle(fixed)
+        } else {
+            fixed
+        }
+        val cleaned = cleanRawString(preCleaned)
         if (cleaned.length < 2 || cleaned.length > 150) return null
         if (isTechnicalNoise(cleaned)) return null
 
@@ -220,30 +265,52 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             return null
         }
 
-        // Chiave normalizzata per il matching nei cluster
+        // Per i luoghi geografici manteniamo il nome pulito della città/zona senza forzare cluster sportivi
+        if (category == CATEGORY_LOCATION) {
+            val locationWithoutCountry = cleaned.replace(
+                Regex("""(?:\s+|,|-)(?:italia|italy)$""", RegexOption.IGNORE_CASE),
+                ""
+            ).trim()
+            val candidate = if (locationWithoutCountry.length >= 2) locationWithoutCountry else cleaned
+            return toTitleCase(candidate)
+        }
+
+        // Chiave compatta (senza spazi/trattini/apostrofi) per il matching semantico dei cluster
         val key = lowerClean.replace(" ", "").replace("-", "").replace("'", "")
 
         // 1. Strava
-        if (key in setOf("strava", "stravacycling", "stravaclub")) {
+        if (key in setOf("strava", "stravacycling", "stravaclub", "stravarun", "stravaphoto")) {
             return "Strava"
         }
 
         // 2. Smart Trainer & Ciclismo Indoor (Magene/Elite)
         if (key in setOf(
                 "magene", "magenet500", "wearemagenius", "biketrainer", "indoorcycling",
-                "smarttrainer", "zwift", "elitecycling", "wahoofitness"
-            )
+                "smarttrainer", "zwift", "elitecycling", "wahoofitness", "rouvy", "tacx"
+            ) ||
+            key.startsWith("biketrainer") ||
+            key.startsWith("indoorcycling") ||
+            key.startsWith("smarttrainer") ||
+            key.startsWith("zwift")
         ) {
             return "Smart Trainer & Ciclismo Indoor (Magene/Elite)"
         }
 
         // 3. Gravel Bike
-        if (key in setOf("gravel", "gravelbike", "gravelcycling", "gravelbikes", "avona32", "gravelgrinder")) {
+        if (key in setOf("gravel", "gravelbike", "gravelcycling", "gravelbikes", "avona32", "gravelgrinder") ||
+            key.startsWith("gravel")
+        ) {
             return "Gravel Bike"
         }
 
         // 4. Mountain Bike (MTB)
-        if (key in setOf("mtb", "mtblife", "mtblove", "mountainbike", "mountainbikes", "amflowbikes", "amflow")) {
+        if (key in setOf("mtb", "mtblife", "mtblove", "mountainbike", "mountainbikes", "amflowbikes", "amflow") ||
+            key.startsWith("mtb") ||
+            key.startsWith("mountainbik") ||
+            key.startsWith("amflow") ||
+            key.startsWith("downhillmtb") ||
+            key.startsWith("enduromtb")
+        ) {
             return "Mountain Bike (MTB)"
         }
 
@@ -253,119 +320,238 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 "cyclingstyle", "cyclingkit", "cyclingadventure", "cyclingphotography",
                 "cyclinglifestyle", "roadcycling", "fromwhereiride", "velo", "vélo",
                 "cycle", "cyclist", "bici", "ciclista", "bikelife", "ciclismosustrada",
-                "bicidacorsa", "roadbike", "roadbikes"
-            )
+                "bicidacorsa", "roadbike", "roadbikes", "bikeporn", "bikeride", "bikelovers"
+            ) ||
+            key.startsWith("cycling") ||
+            key.startsWith("ciclismo") ||
+            key.startsWith("roadcycling") ||
+            key.startsWith("roadbike") ||
+            key.startsWith("bicidacorsa") ||
+            key.startsWith("fromwhereiride")
         ) {
             return "Ciclismo su Strada"
         }
 
         // 6. Triathlon & Ironman
-        if (key in setOf("ironman", "ironmanprep", "ironmantri", "triathlon", "triathlete", "triathlonlife")) {
+        if (key in setOf("ironman", "ironmanprep", "ironmantri", "triathlon", "triathlete", "triathlonlife") ||
+            key.startsWith("ironman") ||
+            key.startsWith("triathlon") ||
+            key.startsWith("triathlet") ||
+            key.startsWith("swimbikerun")
+        ) {
             return "Triathlon & Ironman"
         }
 
         // 7. Calcio
-        if (key in setOf("calcio", "football", "seriea", "championsleague", "footballclub")) {
+        if (key in setOf("calcio", "football", "seriea", "championsleague", "footballclub", "fantacalcio", "soccer") ||
+            key.startsWith("championsleague") ||
+            key.startsWith("fantacalcio") ||
+            key.startsWith("seriea")
+        ) {
             return "Calcio"
         }
 
         // 8. Endurance & Nutrizione Sportiva
-        if (key in setOf("endurance", "4e", "4endurance", "beyourbestyou", "nutrizionesportiva", "sportsnutrition")) {
+        if (key in setOf("endurance", "4e", "4endurance", "beyourbestyou", "nutrizionesportiva", "sportsnutrition") ||
+            key.startsWith("4endurance") ||
+            key.startsWith("nutrizionesportiva") ||
+            key.startsWith("sportsnutrition")
+        ) {
             return "Endurance & Nutrizione Sportiva"
         }
 
         // Pulizia suffissi comuni (es. Decathlon Italia -> Decathlon, Rapha Racing -> Rapha)
-        val withoutSuffix = cleaned.replace(COMMON_SUFFIX_REGEX, "").trim()
+        var withoutSuffix = cleaned
+        while (true) {
+            val next = withoutSuffix.replace(COMMON_SUFFIX_REGEX, "").trim()
+            if (next == withoutSuffix || next.length < 2) break
+            withoutSuffix = next
+        }
         val finalCandidate = if (withoutSuffix.length >= 2) withoutSuffix else cleaned
 
         return toTitleCase(finalCandidate)
     }
 
     /**
-     * Raggruppa i topic per categoria, applica la deduplicazione per prefisso/contenimento,
-     * calcola la frequenza di occorrenza e restituisce le entità ordinate per rilevanza decrescente.
+     * Pulisce il titolo di una pagina web visitata rimuovendo suffissi di dominio o separatori ridondanti
+     * (es. "Rapha Pro Team - Official Store | Rapha.cc" -> "Rapha Pro Team").
+     */
+    private fun cleanVisitedLinkTitle(rawTitle: String): String {
+        var title = rawTitle.trim()
+        // Rimuove suffissi dopo " | " o " - Sito Ufficiale / Home / Shop"
+        val separators = listOf(" | ", " — ", " – ", " - ")
+        for (sep in separators) {
+            if (title.contains(sep)) {
+                val parts = title.split(sep).map { it.trim() }.filter { it.length >= 2 }
+                if (parts.isNotEmpty()) {
+                    // Sceglie la parte iniziale se informativa, scartando diciture generiche
+                    val first = parts.first()
+                    if (!first.equals("Home", ignoreCase = true) &&
+                        !first.equals("Welcome", ignoreCase = true) &&
+                        !first.equals("Shop", ignoreCase = true)
+                    ) {
+                        title = first
+                    } else if (parts.size > 1) {
+                        title = parts[1]
+                    }
+                }
+            }
+        }
+        // Rimuove estensioni dominio comuni (es. .com, .it, .eu)
+        title = title.replace(Regex("""\.(com|it|eu|org|net|io|cc|co\.uk)\b""", RegexOption.IGNORE_CASE), "")
+        return title.trim()
+    }
+
+    /**
+     * Compatta e deduplica globalmente i dati estratti:
+     * 1. Esclude completamente Ricerche, Post Salvati, Follower, Profili cercati, Preferiti e Suggerimenti.
+     * 2. Mantiene i "Luogo di Interesse" in un bucket geografico dedicato per future raccomandazioni di attività in zona.
+     * 3. Unifica cross-categoria i topic tra "Link Visitato" (1°), "Interesse (Hashtag)" (2°) e "Brand & Inserzionisti" (3°),
+     *    promuovendo ogni voce alla categoria più importante in cui è apparsa e sommando i punteggi pesati.
      */
     private fun processAndDeduplicate(
         rawItems: List<RawExtractedItem>,
         now: Long
     ): List<UserInterestEntity> {
-        // 1. Raggruppa e conta le occorrenze per (categoria, topic normalizzato)
-        val normalizedByCat = mutableMapOf<String, MutableMap<String, Int>>()
+        val globalInterests = mutableMapOf<String, TopicAccumulator>()
+        val locationInterests = mutableMapOf<String, Int>()
 
         for (item in rawItems) {
-            val lowerCat = item.category.lowercase(Locale.ROOT)
-            if (lowerCat.contains("follow") ||
-                lowerCat == "account seguito" ||
-                lowerCat == "profilo cercato" ||
-                lowerCat.contains("profile_search") ||
-                lowerCat.contains("favorit") ||
-                lowerCat.contains("not_interest") ||
-                lowerCat.contains("hide_stor") ||
-                lowerCat.contains("suggest")
-            ) {
-                continue
+            val mappedCategory = mapToCanonicalCategory(item.category) ?: continue
+            val norm = normalizeTopic(item.rawTopic, mappedCategory) ?: continue
+
+            if (mappedCategory == CATEGORY_LOCATION) {
+                locationInterests[norm] = (locationInterests[norm] ?: 0) + item.weight
+            } else {
+                val existingKey = globalInterests.keys.firstOrNull { it.equals(norm, ignoreCase = true) }
+                if (existingKey != null) {
+                    val acc = globalInterests[existingKey]!!
+                    acc.totalScore += item.weight
+                    acc.occurrences += 1
+                    if (getCategoryPriority(mappedCategory) < getCategoryPriority(acc.bestCategory)) {
+                        acc.bestCategory = mappedCategory
+                    }
+                } else {
+                    globalInterests[norm] = TopicAccumulator(
+                        totalScore = item.weight,
+                        bestCategory = mappedCategory,
+                        occurrences = 1
+                    )
+                }
             }
-            val norm = normalizeTopic(item.rawTopic, item.category) ?: continue
-            val catMap = normalizedByCat.getOrPut(item.category) { mutableMapOf() }
-            catMap[norm] = (catMap[norm] ?: 0) + 1
         }
 
-        // 2. Accorpamento per prefisso/contenimento (es. "Magene" e "MageneT500", "Decathlon" e "Decathlon Store")
+        // Fase A: Se 2 o più voci iniziano con la stessa parola-brand (es. "Colnago V4rs" e "Colnago C68"),
+        // promuove il prefisso comune come base canonica
+        val leadingWordGroups = globalInterests.keys
+            .filter { it.contains(" ") }
+            .groupBy { it.substringBefore(" ").lowercase(Locale.ROOT) }
+
+        for ((leadingLower, keys) in leadingWordGroups) {
+            if (leadingLower.length >= 4 && leadingLower !in GENERIC_LEADING_WORDS) {
+                val hasStandaloneBase = globalInterests.keys.any { it.equals(leadingLower, ignoreCase = true) }
+                if (keys.size >= 2 && !hasStandaloneBase) {
+                    val canonicalBase = toTitleCase(leadingLower)
+                    globalInterests[canonicalBase] = TopicAccumulator(
+                        totalScore = 0,
+                        bestCategory = CATEGORY_BRAND,
+                        occurrences = 0
+                    )
+                }
+            }
+        }
+
+        // Fase B: Accorpamento globale per prefisso e contenimento (es. "Decathlon" + "Decathlon Italia",
+        // "Specialized" in Brand + "Specialized Tarmac" in Link Visitato -> "Specialized" in Link Visitato)
+        val sortedGlobalKeys = globalInterests.keys.sortedBy { it.length }
+        val mergedGlobal = mutableMapOf<String, TopicAccumulator>()
+
+        for (key in sortedGlobalKeys) {
+            val currentAcc = globalInterests[key] ?: continue
+            val existingBase = mergedGlobal.keys.firstOrNull { base ->
+                isCompactableIntoBase(base, key)
+            }
+
+            if (existingBase != null) {
+                val baseAcc = mergedGlobal[existingBase]!!
+                baseAcc.totalScore += currentAcc.totalScore
+                baseAcc.occurrences += currentAcc.occurrences
+                if (getCategoryPriority(currentAcc.bestCategory) < getCategoryPriority(baseAcc.bestCategory)) {
+                    baseAcc.bestCategory = currentAcc.bestCategory
+                }
+            } else {
+                mergedGlobal[key] = TopicAccumulator(
+                    totalScore = currentAcc.totalScore,
+                    bestCategory = currentAcc.bestCategory,
+                    occurrences = currentAcc.occurrences
+                )
+            }
+        }
+
+        // Fase C: Deduplicazione per prefisso nel bucket geografico "Luogo di Interesse"
+        val sortedLocations = locationInterests.keys.sortedBy { it.length }
+        val mergedLocations = mutableMapOf<String, Int>()
+        for (locKey in sortedLocations) {
+            val score = locationInterests[locKey] ?: 0
+            val existingLocBase = mergedLocations.keys.firstOrNull { base ->
+                base.equals(locKey, ignoreCase = true) ||
+                        (base.length >= 3 && locKey.length > base.length &&
+                                locKey.startsWith(base, ignoreCase = true) &&
+                                (locKey[base.length] == ' ' || locKey[base.length] == ',' || locKey[base.length] == '-'))
+            }
+            if (existingLocBase != null) {
+                mergedLocations[existingLocBase] = (mergedLocations[existingLocBase] ?: 0) + score
+            } else {
+                mergedLocations[locKey] = score
+            }
+        }
+
+        // Fase D: Costruzione delle entità finali con limiti di compattamento (Cap) per categoria
         val finalEntities = mutableListOf<UserInterestEntity>()
 
-        for ((category, countMap) in normalizedByCat) {
-            val sortedKeys = countMap.keys.sortedBy { it.length } // Più corti prima come base
-            val merged = mutableMapOf<String, Int>()
+        val groupedByBestCat = mergedGlobal.entries.groupBy { it.value.bestCategory }
+        for ((category, entries) in groupedByBestCat) {
+            val sortedEntries = entries.sortedWith(
+                compareByDescending<Map.Entry<String, TopicAccumulator>> { it.value.totalScore }
+                    .thenByDescending { it.value.occurrences }
+                    .thenBy { it.key }
+            )
 
-            for (key in sortedKeys) {
-                val count = countMap[key] ?: 0
-                val existingBase = merged.keys.firstOrNull { base ->
-                    if (base.equals(key, ignoreCase = true)) {
-                        true
-                    } else if (base.length >= 3 && key.length > base.length && key.startsWith(base, ignoreCase = true)) {
-                        val remainder = key.substring(base.length).trim().lowercase(Locale.ROOT)
-                        remainder.isEmpty() ||
-                                key[base.length] == ' ' ||
-                                key[base.length] == '_' ||
-                                key[base.length] == '-' ||
-                                remainder.all { it.isDigit() } ||
-                                remainder in COMMON_SUFFIXES_SET ||
-                                (remainder.startsWith("t") && remainder.substring(1).all { it.isDigit() })
-                    } else {
-                        false
-                    }
-                }
-                if (existingBase != null) {
-                    merged[existingBase] = (merged[existingBase] ?: 0) + count
-                } else {
-                    merged[key] = count
-                }
+            val cappedEntries = when (category) {
+                CATEGORY_LINK_VISITATO -> sortedEntries.take(15)
+                CATEGORY_HASHTAG -> sortedEntries.take(20)
+                CATEGORY_BRAND -> sortedEntries.take(15)
+                else -> sortedEntries.take(15)
             }
 
-            // Ordina per frequenza (occorrenze) decrescente
-            var categoryItems = merged.entries.sortedByDescending { it.value }
-
-            // Limiti specifici per categoria
-            categoryItems = when (category) {
-                "Brand Visualizzato", "Brand Affine" -> categoryItems.take(30)
-                "Luogo di Interesse" -> categoryItems.take(8)
-                else -> categoryItems
-            }
-
-            for (entry in categoryItems) {
-                val count = entry.value
-                // Assegna extractedAt proporzionale al count per riflettere la rilevanza anche in Room
+            for (entry in cappedEntries) {
                 finalEntities.add(
                     UserInterestEntity(
                         category = category,
                         topic = entry.key,
-                        extractedAt = now + (count * 1000L)
+                        extractedAt = now + (entry.value.totalScore * 1000L)
                     )
                 )
             }
         }
 
-        // Ordina prioritariamente per importanza della categoria e poi per frequenza decrescente
+        // Aggiunge i Luoghi di Interesse (ordinati a partire dalla città principale del profilo, max 10)
+        val topLocations = mergedLocations.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .take(10)
+
+        for (locEntry in topLocations) {
+            finalEntities.add(
+                UserInterestEntity(
+                    category = CATEGORY_LOCATION,
+                    topic = locEntry.key,
+                    extractedAt = now + (locEntry.value * 1000L)
+                )
+            )
+        }
+
+        // Ordina prioritariamente per importanza della categoria (1° Link Visitato, 2° Hashtag, 3° Brand, 4° Luoghi)
+        // e secondariamente per punteggio di rilevanza decrescente
         return finalEntities.sortedWith(
             compareBy<UserInterestEntity> { getCategoryPriority(it.category) }
                 .thenByDescending { it.extractedAt }
@@ -374,18 +560,86 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
     }
 
     /**
-     * Priorità d'ordine delle categorie da visualizzare in UI.
+     * Verifica se la chiave più lunga [candidate] può essere accorpata nella forma base più corta [base].
+     */
+    private fun isCompactableIntoBase(base: String, candidate: String): Boolean {
+        if (base.equals(candidate, ignoreCase = true)) return true
+        if (base.length < 3 || candidate.length <= base.length) return false
+
+        // 1. Matching per prefisso (es. "Decathlon" <- "Decathlon Italia", "Magene" <- "MageneT500")
+        if (candidate.startsWith(base, ignoreCase = true)) {
+            val boundaryChar = candidate[base.length]
+            val remainder = candidate.substring(base.length).trim().lowercase(Locale.ROOT)
+            if (remainder.isEmpty() ||
+                boundaryChar == ' ' ||
+                boundaryChar == '_' ||
+                boundaryChar == '-' ||
+                remainder.all { it.isDigit() } ||
+                remainder in COMMON_SUFFIXES_SET ||
+                (remainder.startsWith("t") && remainder.substring(1).all { it.isDigit() })
+            ) {
+                return true
+            }
+        }
+
+        // 2. Matching per parola intera contenuta (es. base="Specialized" dentro "Nuova Specialized Tarmac")
+        if (base.length >= 4 && !base.contains(" ")) {
+            val words = candidate.split(" ", "-", "_")
+            if (words.any { it.equals(base, ignoreCase = true) }) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /**
+     * Mappa una categoria grezza alla macro-categoria canonica compattata,
+     * oppure restituisce null se la categoria deve essere esclusa (es. Ricerca, Post Salvato, Follow).
+     */
+    private fun mapToCanonicalCategory(rawCategory: String): String? {
+        val lower = rawCategory.lowercase(Locale.ROOT).trim()
+        if (lower == "ricerca" ||
+            lower == "post salvato" ||
+            lower == "saved_posts" ||
+            lower == "word_or_phrase_searches" ||
+            lower == "account seguito" ||
+            lower == "profilo cercato" ||
+            lower.contains("search") ||
+            lower.contains("saved") ||
+            lower.contains("follow") ||
+            lower.contains("favorit") ||
+            lower.contains("not_interest") ||
+            lower.contains("hide_stor") ||
+            lower.contains("suggest")
+        ) {
+            return null
+        }
+
+        return when {
+            rawCategory == CATEGORY_LINK_VISITATO || lower.contains("link") -> CATEGORY_LINK_VISITATO
+            rawCategory == CATEGORY_LOCATION || lower.contains("luogo") || lower.contains("location") -> CATEGORY_LOCATION
+            rawCategory == CATEGORY_BRAND ||
+                    rawCategory == "Brand Affine" ||
+                    rawCategory == "Brand Visualizzato" ||
+                    lower.contains("brand") ||
+                    lower.contains("advertiser") -> CATEGORY_BRAND
+            else -> CATEGORY_HASHTAG
+        }
+    }
+
+    /**
+     * Gerarchia di priorità delle categorie valutata per il benessere digitale:
+     * 1° Aziende e Siti Visitati (intenzione attiva dell'utente)
+     * 2° Interesse (Hashtag) & Topic tematici (affinità di contenuto)
+     * 3° Brand & Inserzionisti (aziende che hanno fatto pubblicità sul profilo)
+     * 99° Luogo di Interesse (conservati per consigliare attività vicine alla zona dell'utente)
      */
     private fun getCategoryPriority(category: String): Int = when (category) {
-        "Interesse (Hashtag)" -> 1
-        "Ricerca" -> 2
-        "Link Visitato" -> 3
-        "Brand Affine" -> 4
-        "Brand Visualizzato" -> 5
-        "Post Salvato" -> 6
-        "your_topics" -> 7
-        "ads_interests" -> 8
-        "Luogo di Interesse" -> 99
+        CATEGORY_LINK_VISITATO -> 1
+        CATEGORY_HASHTAG -> 2
+        CATEGORY_BRAND, "Brand Affine", "Brand Visualizzato" -> 3
+        CATEGORY_LOCATION -> 99
         else -> 50
     }
 
@@ -423,8 +677,8 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
 
     /**
      * Verifica se una [ZipEntry] corrisponde a un file .json rilevante per l'estrazione.
-     * Esclude esplicitamente file e directory relativi ad account seguiti, follower, follow request,
-     * profili cercati, profili preferiti, post non di interesse, storie nascoste e suggerimenti rimossi.
+     * Esclude esplicitamente Ricerche, Post Salvati, Account seguiti, Follower, Follow request,
+     * Profili cercati, Profili preferiti, Post non di interesse, Storie nascoste e Suggerimenti rimossi.
      */
     private fun isRelevantEntry(entry: ZipEntry): Boolean {
         if (entry.isDirectory) return false
@@ -441,8 +695,20 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             return false
         }
 
-        // Esclude profili cercati
-        if (name.contains("profile_searches") || name.contains("searches_user")) {
+        // Esclude tutte le ricerche (sia ricerche parole/frasi sia profili cercati)
+        if (name.contains("word_or_phrase_searches") ||
+            name.contains("recent_searches") ||
+            name.contains("profile_searches") ||
+            name.contains("searches_user")
+        ) {
+            return false
+        }
+
+        // Esclude post salvati
+        if (name.contains("saved_posts") ||
+            name.contains("/saved/") ||
+            name.startsWith("saved/")
+        ) {
             return false
         }
 
@@ -469,42 +735,18 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             return false
         }
 
-        return name.contains("word_or_phrase_searches") ||
-                name.contains("link_history") ||
+        return name.contains("link_history") ||
                 name.contains("ads_viewed") ||
                 (name.contains("posts_you") && !name.contains("not_interest")) ||
                 name.contains("advertisers_using_your_activity") ||
-                name.contains("saved_posts") ||
                 name.contains("locations_of_interest") ||
                 name.contains("profile_based_in") ||
                 RELEVANT_KEYWORDS.any { name.contains(it) }
     }
 
     /**
-     * 1. Ricerche testuali recenti: searches_keyword -> string_map_data -> Search -> value.
-     */
-    private fun parseWordOrPhraseSearches(root: JsonElement, results: MutableList<RawExtractedItem>) {
-        val rootObj = if (root.isJsonObject) root.asJsonObject else return
-        val searches = rootObj.getAsJsonArray("searches_keyword") ?: return
-
-        for (item in searches) {
-            if (!item.isJsonObject) continue
-            val stringMap = item.asJsonObject.getAsJsonObject("string_map_data") ?: continue
-            for ((_, valObj) in stringMap.entrySet()) {
-                if (valObj.isJsonObject) {
-                    val rawValue = valObj.asJsonObject.get("value")?.let {
-                        if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
-                    }
-                    if (rawValue != null) {
-                        results.add(RawExtractedItem("Ricerca", rawValue))
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * 3. Cronologia link visitati: array con label_values -> "Titolo della pagina del sito web che hai visitato".
+     * 1. Cronologia link e siti aziendali visitati: array con label_values -> "Titolo della pagina del sito web che hai visitato".
+     * Peso elevato (5 pt) in quanto rappresenta un'azione intenzionale attiva dell'utente.
      */
     private fun parseLinkHistory(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
@@ -530,7 +772,13 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                         if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
                     }
                     if (rawValue != null) {
-                        results.add(RawExtractedItem("Link Visitato", rawValue))
+                        results.add(
+                            RawExtractedItem(
+                                category = CATEGORY_LINK_VISITATO,
+                                rawTopic = rawValue,
+                                weight = 5
+                            )
+                        )
                     }
                 }
             }
@@ -538,7 +786,8 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
     }
 
     /**
-     * 4. Inserzioni visualizzate: label_values -> blocco "Hashtag" e blocco "Titolare".
+     * 2. Inserzioni e post visualizzati: label_values -> blocco "Hashtag" (2° priorità, peso 3)
+     * e blocco "Titolare" (3° priorità unificata in Brand & Inserzionisti, peso 2).
      */
     private fun parseAdsViewed(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val array = when {
@@ -563,12 +812,26 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
                 if (title.equals("Hashtag", ignoreCase = true)) {
                     val names = extractNamesFromDict(blockObj)
                     for (rawName in names) {
-                        results.add(RawExtractedItem("Interesse (Hashtag)", rawName))
+                        results.add(
+                            RawExtractedItem(
+                                category = CATEGORY_HASHTAG,
+                                rawTopic = rawName,
+                                weight = 3
+                            )
+                        )
                     }
                 } else if (title.equals("Titolare", ignoreCase = true)) {
                     val names = extractNamesFromDict(blockObj)
                     for (rawName in names) {
-                        results.add(RawExtractedItem("Brand Visualizzato", rawName))
+                        val fixed = fixMetaEncoding(rawName).trim()
+                        if (AGENCY_EXCLUSION_REGEX.containsMatchIn(fixed)) continue
+                        results.add(
+                            RawExtractedItem(
+                                category = CATEGORY_BRAND,
+                                rawTopic = rawName,
+                                weight = 2
+                            )
+                        )
                     }
                 }
             }
@@ -609,7 +872,9 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
     }
 
     /**
-     * 5. Brand e inserzionisti affini: label_values -> array vec -> "value".
+     * 3. Aziende che hanno già fatto pubblicità sul profilo (advertisers_using_your_activity_or_information.json):
+     * accorpate nella categoria unica "Brand & Inserzionisti" con peso maggiore (2 pt) per i brand affini
+     * e peso base (1 pt) per gli altri inserzionisti puliti.
      */
     private fun parseAdvertisers(root: JsonElement, results: MutableList<RawExtractedItem>) {
         val candidates = mutableListOf<String>()
@@ -650,7 +915,7 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
         for (raw in candidates) {
             val fixed = fixMetaEncoding(raw).trim()
             if (!isValidString(fixed) || isTechnicalNoise(fixed)) continue
-            // Esclude agenzie di marketing
+            // Esclude agenzie di marketing e sigle societarie generiche
             if (AGENCY_EXCLUSION_REGEX.containsMatchIn(fixed)) continue
             // Esclude caratteri non latini
             if (fixed.any { it.code > 591 }) continue
@@ -662,44 +927,42 @@ class GdprZipParser(private val contentResolver: ContentResolver) {
             }
         }
 
-        // Priorità ai brand affini; completa con brand puliti fino a 30
-        val selected = (affinityBrands + cleanBrands).distinctBy { it.lowercase(Locale.ROOT) }.take(30)
-        selected.forEach { results.add(RawExtractedItem("Brand Affine", it)) }
-    }
+        // Priorità ai brand affini (peso 2); completa con brand puliti (peso 1)
+        val distinctAffinity = affinityBrands.distinctBy { it.lowercase(Locale.ROOT) }
+        val distinctClean = cleanBrands
+            .filter { clean -> distinctAffinity.none { it.equals(clean, ignoreCase = true) } }
+            .distinctBy { it.lowercase(Locale.ROOT) }
 
-    /**
-     * 6. Post salvati: estrae autori / titoli dei post salvati.
-     */
-    private fun parseSavedPosts(root: JsonElement, results: MutableList<RawExtractedItem>) {
-        val array = when {
-            root.isJsonArray -> root.asJsonArray
-            root.isJsonObject -> {
-                root.asJsonObject.entrySet().firstOrNull { it.value.isJsonArray }?.value?.asJsonArray
-            }
-            else -> null
-        } ?: return
-
-        for (item in array.take(30)) {
-            if (!item.isJsonObject) continue
-            val obj = item.asJsonObject
-            val title = obj.get("title")?.let {
-                if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
-            }
-            if (title != null) {
-                results.add(RawExtractedItem("Post Salvato", title))
-            }
+        distinctAffinity.take(20).forEach {
+            results.add(RawExtractedItem(CATEGORY_BRAND, it, weight = 2))
+        }
+        distinctClean.take(15).forEach {
+            results.add(RawExtractedItem(CATEGORY_BRAND, it, weight = 1))
         }
     }
 
-
-
     /**
-     * 8. Luoghi e città.
+     * 4. Luoghi e zona geografica dell'utente (locations_of_interest.json e profile_based_in.json).
+     * Conservati per consigliare in futuro attività vicine alla zona dell'utente.
+     * La posizione base del profilo (profile_based_in) riceve peso 5 per comparire al primo posto tra i luoghi.
      */
-    private fun parseLocations(root: JsonElement, results: MutableList<RawExtractedItem>) {
+    private fun parseLocations(
+        root: JsonElement,
+        results: MutableList<RawExtractedItem>,
+        isPrimaryLocation: Boolean = false
+    ) {
         val extracted = mutableListOf<String>()
         extractTopics(root, "locations", extracted)
-        extracted.forEach { results.add(RawExtractedItem("Luogo di Interesse", it)) }
+        val weight = if (isPrimaryLocation) 5 else 2
+        extracted.forEach {
+            results.add(
+                RawExtractedItem(
+                    category = CATEGORY_LOCATION,
+                    rawTopic = it,
+                    weight = weight
+                )
+            )
+        }
     }
 
     /**
