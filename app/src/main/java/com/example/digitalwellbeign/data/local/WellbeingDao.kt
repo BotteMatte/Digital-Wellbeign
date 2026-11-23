@@ -19,36 +19,13 @@ interface WellbeingDao {
     suspend fun insertInterests(interests: List<UserInterestEntity>)
 
     /**
-     * Restituisce tutti gli interessi compattati ordinati prioritariamente secondo la gerarchia di importanza:
-     * 1° Link Visitato (aziende e siti visitati attivamente dall'utente)
-     * 2° Interesse (Hashtag) (hashtag e topic tematici)
-     * 3° Brand & Inserzionisti (aziende che hanno già fatto pubblicità sul profilo)
-     * 99° Luogo di Interesse (zona geografica dell'utente per future raccomandazioni di attività locali)
-     * All'interno di ciascuna categoria ordina per rilevanza/punteggio decrescente (extractedAt DESC) e poi alfabeticamente.
-     * Esclude Ricerche, Post Salvati, Account seguiti, Profili cercati, Preferiti, Post non di interesse, Storie nascoste e Suggerimenti.
+     * Restituisce tutti gli interessi compattati ordinati per rilevanza (`extractedAt DESC`),
+     * mantenendo i luoghi (`Luogo di Interesse`) in fondo alla classifica.
      */
     @Query("""
         SELECT * FROM user_interests 
-        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato')
-          AND LOWER(category) NOT LIKE '%follow%'
-          AND LOWER(category) NOT LIKE '%search%'
-          AND LOWER(category) NOT LIKE '%saved%'
-          AND LOWER(category) NOT LIKE '%favorit%'
-          AND LOWER(category) NOT LIKE '%not_interest%'
-          AND LOWER(category) NOT LIKE '%hide_stor%'
-          AND LOWER(category) NOT LIKE '%suggest%'
         ORDER BY 
-            CASE category
-                WHEN 'Link Visitato' THEN 1
-                WHEN 'Interesse (Hashtag)' THEN 2
-                WHEN 'Brand & Inserzionisti' THEN 3
-                WHEN 'Brand Affine' THEN 4
-                WHEN 'Brand Visualizzato' THEN 5
-                WHEN 'your_topics' THEN 6
-                WHEN 'ads_interests' THEN 7
-                WHEN 'Luogo di Interesse' THEN 99
-                ELSE 50
-            END ASC,
+            CASE WHEN category = 'Luogo di Interesse' THEN 1 ELSE 0 END ASC,
             extractedAt DESC,
             topic ASC
     """)
@@ -65,17 +42,7 @@ interface WellbeingDao {
     """)
     fun getLocationsOfInterest(): Flow<List<UserInterestEntity>>
 
-    @Query("""
-        SELECT COUNT(*) FROM user_interests 
-        WHERE category NOT IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato')
-          AND LOWER(category) NOT LIKE '%follow%'
-          AND LOWER(category) NOT LIKE '%search%'
-          AND LOWER(category) NOT LIKE '%saved%'
-          AND LOWER(category) NOT LIKE '%favorit%'
-          AND LOWER(category) NOT LIKE '%not_interest%'
-          AND LOWER(category) NOT LIKE '%hide_stor%'
-          AND LOWER(category) NOT LIKE '%suggest%'
-    """)
+    @Query("SELECT COUNT(*) FROM user_interests")
     suspend fun getInterestsCount(): Int
 
     @Query("""

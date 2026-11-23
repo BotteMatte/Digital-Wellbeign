@@ -376,10 +376,11 @@ class MainViewModel(
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val mockList = listOf(
-                UserInterestEntity(category = "Link Visitato", topic = "Colnago", extractedAt = now + 15_000L),
-                UserInterestEntity(category = "Interesse (Hashtag)", topic = "Mountain Bike (MTB)", extractedAt = now + 12_000L),
-                UserInterestEntity(category = "Brand & Inserzionisti", topic = "Specialized", extractedAt = now + 6_000L),
-                UserInterestEntity(category = "Luogo di Interesse", topic = "Bologna", extractedAt = now + 5_000L)
+                UserInterestEntity(category = "Macro-Interesse", topic = "Ciclismo", extractedAt = now),
+                UserInterestEntity(category = "Macro-Interesse", topic = "Fotografia", extractedAt = now - 1L),
+                UserInterestEntity(category = "Macro-Interesse", topic = "Cucina", extractedAt = now - 2L),
+                UserInterestEntity(category = "Macro-Interesse", topic = "MTB", extractedAt = now - 3L),
+                UserInterestEntity(category = "Luogo di Interesse", topic = "Bologna", extractedAt = now - 4L)
             )
             repository.insertInterests(mockList)
             onboardingPrefs?.markCompleted()

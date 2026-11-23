@@ -1097,12 +1097,13 @@ fun InterestItemCard(
     val dateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
     val formattedDate = dateFormatter.format(Date(item.extractedAt))
 
-    // Badge cromatici distinti per le 4 macro-categorie compattate in ordine di priorità
+    // Badge cromatici distinti per Macro-Interessi e Località
     val (badgeBgColor, badgeTextColor) = when (item.category) {
-        "Link Visitato" -> Color(0xFFFFF3E0) to Color(0xFFE65100) // 1° Priorità: Ambra / Arancio (Aziende / Siti Visitati)
-        "Interesse (Hashtag)" -> Color(0xFFEDE7F6) to Color(0xFF5E35B1) // 2° Priorità: Viola (Hashtag & Topic)
-        "Brand & Inserzionisti", "Brand Affine", "Brand Visualizzato" -> Color(0xFFFCE4EC) to Color(0xFFC2185B) // 3° Priorità: Rosa / Magenta (Aziende Pubblicitarie)
-        "Luogo di Interesse" -> Color(0xFFE0F2F1) to Color(0xFF00695C) // 4° Priorità: Teal (Zona Utente per Attività Locali)
+        "Macro-Interesse" -> Color(0xFFE8EAF6) to Color(0xFF283593) // Macro-Interesse (Mind-Wandering): Indaco
+        "Ricerca", "Link Visitato", "Profilo Cercato", "Post Salvato" -> Color(0xFFFFF3E0) to Color(0xFFE65100)
+        "Interesse (Hashtag)", "Brand Visualizzato" -> Color(0xFFEDE7F6) to Color(0xFF5E35B1)
+        "Brand Affine", "Account Seguito", "Brand & Inserzionisti" -> Color(0xFFFCE4EC) to Color(0xFFC2185B)
+        "Luogo di Interesse" -> Color(0xFFE0F2F1) to Color(0xFF00695C) // Località: Teal
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
 
