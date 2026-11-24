@@ -426,8 +426,9 @@ class InterestCompactorTest {
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
 
-        // 1. Taglio Top-K: max 20 Macro-Interessi + max 5 Località
+        // 1. Taglio Top-K: max 15 Macro-Interessi + max 5 Località
         assertEquals(InterestCompactor.MAX_MACRO_INTERESTS, macroInterests.size)
+        assertEquals(15, macroInterests.size)
         assertEquals(InterestCompactor.MAX_LOCATIONS, locations.size)
         assertEquals("Milano", locations.first().topic)
 
@@ -466,6 +467,212 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
         assertTrue("Expected non-empty fallback result for sparse ZIP", result.isNotEmpty())
         assertTrue(result.any { it.topic.equals("Trekking", ignoreCase = true) })
+    }
+
+    @Test
+    fun testMeta2026Format_SavedCollectionsNestedInterestedAndLikedPosts() {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            // 1. saved_collections.json (Meta 2026: nomi collezioni + post annidati)
+            zos.putNextEntry(ZipEntry("your_instagram_activity/saved/saved_collections.json"))
+            val savedCollectionsJson = """
+                [
+                    {
+                        "label_values": [
+                            { "label": "Nome", "value": "lifestyle, travels \u00f0\u009f\u008f\u009e\u00ef\u00b8\u008f" },
+                            { "label": "Tipo", "value": "Predefinito" },
+                            {
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "travel" }] }] },
+                                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "CreatorOne" }] }] }
+                                        ]
+                                    }
+                                ],
+                                "title": ""
+                            }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            { "label": "Nome", "value": "ricette" }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            { "label": "Nome", "value": "Padova " }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(savedCollectionsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 2. saved_posts.json (Meta 2026: label_values con Hashtag + Titolare)
+            zos.putNextEntry(ZipEntry("your_instagram_activity/saved/saved_posts.json"))
+            val savedPostsJson = """
+                [
+                    {
+                        "label_values": [
+                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "bookstagram" }, { "label": "Nome", "value": "booktok" }, { "label": "Nome", "value": "fyp" }] }] },
+                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "BookCreator1" }] }] }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "bookrecommendations" }, { "label": "Nome", "value": "bookrecs" }] }] },
+                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "BookCreator2" }] }] }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(savedPostsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 3. posts_you're_interested_or_not_interested_in.json (Meta 2026: Contenuti multimediali + Feedback Vedi altro/Vedi meno)
+            zos.putNextEntry(ZipEntry("ads_information/ads_and_topics/posts_you're_interested_or_not_interested_in.json"))
+            val interestedJson = """
+                [
+                    {
+                        "label_values": [
+                            { "label": "Feedback", "value": "Vedi altro" },
+                            {
+                                "title": "Contenuti multimediali",
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "travel" }, { "label": "Nome", "value": "bookstagram" }] }] },
+                                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "TravelCreator3" }] }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "label_values": [
+                            { "label": "Feedback", "value": "Vedi meno" },
+                            {
+                                "title": "Contenuti multimediali",
+                                "dict": [
+                                    {
+                                        "dict": [
+                                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "crypto" }] }] },
+                                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "CryptoSpam" }] }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(interestedJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 4. liked_posts.json (Meta 2026 streaming)
+            zos.putNextEntry(ZipEntry("your_instagram_activity/likes/liked_posts.json"))
+            val likedPostsJson = """
+                [
+                    {
+                        "label_values": [
+                            { "title": "Hashtag", "dict": [{ "dict": [{ "label": "Nome", "value": "booktok" }, { "label": "Nome", "value": "travel" }] }] },
+                            { "title": "Titolare", "dict": [{ "dict": [{ "label": "Nome", "value": "LikedCreator4" }] }] }
+                        ]
+                    }
+                ]
+            """.trimIndent()
+            zos.write(likedPostsJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 5. profile_based_in.json (Meta 2026: Città / Area)
+            zos.putNextEntry(ZipEntry("personal_information/information_about_you/profile_based_in.json"))
+            val profileBasedInJson = """
+                {
+                    "label_values": [
+                        {
+                            "label": "Luogo",
+                            "dict": [
+                                { "label": "Paese", "value": "Italy" },
+                                { "label": "Area", "value": "Emilia-Romagna" },
+                                { "label": "Citt\u00c3\u00a0", "value": "San Mauro Pascoli" }
+                            ]
+                        }
+                    ]
+                }
+            """.trimIndent()
+            zos.write(profileBasedInJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val result = parser.parseInterestsFromStream(ByteArrayInputStream(out.toByteArray()))
+        val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
+        val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+
+        // Book (da bookstagram/booktok/bookrecs/bookrecommendations), Travel (da collezione + salvati + Vedi altro + like) e Ricette devono emergere!
+        assertTrue("Expected Book in macroInterests: $macroInterests", macroInterests.any { it.topic == "Book" })
+        assertTrue("Expected Travel in macroInterests: $macroInterests", macroInterests.any { it.topic == "Travel" })
+        assertTrue("Expected Ricette in macroInterests: $macroInterests", macroInterests.any { it.topic == "Ricette" })
+
+        // "Vedi meno" (crypto) e collezione con nome città ("Padova") devono essere esclusi!
+        assertTrue(macroInterests.none { it.topic.equals("Crypto", ignoreCase = true) })
+        assertTrue(macroInterests.none { it.topic.equals("Padova", ignoreCase = true) })
+
+        // Città primaria da profile_based_in (Meta 2026) estratta correttamente!
+        assertTrue(locations.isNotEmpty())
+        assertEquals("San Mauro Pascoli", locations.first().topic)
+    }
+
+    @Test
+    fun testTemporalConsistencyAndRedundantCoTagSuppression() {
+        // Simula:
+        // - "Book" presente in 6 mesi distinti (interesse stabile nel tempo!)
+        // - "Heatedrivalry" concentrato in 1 singolo mese (hype/spike) con 12 post, sempre accompagnato
+        //   dai suoi 3 sotto-tag ridondanti (#ilyarozanov, #shanehollander, #hollanov)
+        val rawItems = mutableListOf<RawInterestItem>()
+        val coOccurrences = mutableListOf<PostCoOccurrence>()
+        val monthSec = 2_592_000L
+        val baseTs = 1_750_000_000L
+
+        // 1. Book su 6 mesi distinti (2 post al mese = 12 post totali su 6 mesi)
+        for (m in 0 until 6) {
+            val ts = baseTs + m * monthSec
+            val owner1 = "BookCreatorA_$m"
+            val owner2 = "BookCreatorB_$m"
+            rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_SAVED_HASHTAG, "#bookstagram", 4, timestampSec = ts))
+            rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_POST_SALVATO, owner1, 5, timestampSec = ts))
+            coOccurrences.add(PostCoOccurrence(listOf(owner1), listOf("#bookstagram", "#topicA_$m"), timestampSec = ts))
+
+            rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_SAVED_HASHTAG, "#booktok", 4, timestampSec = ts + 3600))
+            rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_POST_SALVATO, owner2, 5, timestampSec = ts + 3600))
+            coOccurrences.add(PostCoOccurrence(listOf(owner2), listOf("#booktok", "#topicB_$m"), timestampSec = ts + 3600))
+        }
+
+        // 2. Heatedrivalry concentrato tutto nello stesso mese (20 post nello stesso mese con 3 personaggi co-occorrenti!)
+        for (i in 0 until 20) {
+            val ts = baseTs + i * 3600L // stesso mese!
+            val owner = "FandomCreator_$i"
+            val tags = listOf("#heatedrivalry", "#ilyarozanov", "#shanehollander", "#hollanov")
+            tags.forEach { t ->
+                rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_SAVED_HASHTAG, t, 4, timestampSec = ts))
+            }
+            rawItems.add(RawInterestItem(InterestCompactor.CATEGORY_POST_SALVATO, owner, 5, timestampSec = ts))
+            coOccurrences.add(PostCoOccurrence(listOf(owner), tags, timestampSec = ts))
+        }
+
+        val result = compactor.compactAndRank(rawItems, coOccurrences = coOccurrences)
+        val topics = result.map { it.topic }
+
+        // 1. Grazie alla Consistenza Temporale (6 mesi vs 1 mese), Book deve superare Heatedrivalry ed essere #1!
+        assertEquals("Book", topics.first())
+
+        // 2. Heatedrivalry resta come 1 voce, ma i 3 sotto-tag ridondanti (P(Heatedrivalry | Child) = 1.0 >= 0.60)
+        //    vengono soppressi per non sprecare posti nella Top-15!
+        assertTrue(topics.contains("Heatedrivalry"))
+        assertTrue(topics.none { it.equals("Ilyarozanov", ignoreCase = true) })
+        assertTrue(topics.none { it.equals("Shanehollander", ignoreCase = true) })
+        assertTrue(topics.none { it.equals("Hollanov", ignoreCase = true) })
     }
 
     private fun buildSimulatedGdprZip(

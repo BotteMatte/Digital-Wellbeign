@@ -16,17 +16,19 @@ data class RawInterestItem(
     val category: String,
     val rawTopic: String,
     val weightOverride: Int? = null,
-    val isExplicitMetaTopic: Boolean = false
+    val isExplicitMetaTopic: Boolean = false,
+    val timestampSec: Long? = null
 )
 
 /**
- * Rappresenta la co-occorrenza all'interno dello stesso post/inserzione (`ads_viewed.json` o
- * `posts_you're_interested_or_not_interested_in.json`) tra i titolari/brand (`owners`)
- * e gli hashtag tematici (`hashtags`).
+ * Rappresenta la co-occorrenza all'interno dello stesso post/inserzione (`ads_viewed.json`,
+ * `posts_you're_interested_or_not_interested_in.json`, `saved_posts.json`, `liked_posts.json`)
+ * tra i titolari/brand (`owners`), gli hashtag tematici (`hashtags`) e il `timestampSec` del post.
  */
 data class PostCoOccurrence(
     val owners: List<String>,
-    val hashtags: List<String>
+    val hashtags: List<String>,
+    val timestampSec: Long? = null
 )
 
 /**
@@ -44,6 +46,10 @@ class InterestCompactor {
 
     companion object {
         const val CATEGORY_MACRO_INTEREST = "Macro-Interesse"
+        const val CATEGORY_SAVED_COLLECTION = "Collezione Salvata"
+        const val CATEGORY_SAVED_HASHTAG = "Hashtag Salvato"
+        const val CATEGORY_INTERESTED_HASHTAG = "Hashtag Interesse"
+        const val CATEGORY_LIKED_HASHTAG = "Hashtag Piaciuto"
         const val CATEGORY_RICERCA = "Ricerca"
         const val CATEGORY_PROFILO_CERCATO = "Profilo Cercato"
         const val CATEGORY_POST_SALVATO = "Post Salvato"
@@ -52,23 +58,31 @@ class InterestCompactor {
         const val CATEGORY_BRAND_VISUALIZZATO = "Brand Visualizzato"
         const val CATEGORY_BRAND_AFFINE = "Brand Affine"
         const val CATEGORY_ACCOUNT_SEGUITO = "Account Seguito"
+        const val CATEGORY_LIKED_CREATOR = "Creator Piaciuto"
         const val CATEGORY_BRAND = "Brand & Inserzionisti"
         const val CATEGORY_LOCATION = "Luogo di Interesse"
 
-        const val MAX_MACRO_INTERESTS = 20
+        const val MAX_MACRO_INTERESTS = 15
         const val MAX_LOCATIONS = 5
         const val CROSS_SOURCE_BONUS_PER_EXTRA_CATEGORY = 3
         const val ACTIVE_OWNER_DIVERSITY_BONUS = 6
+        const val MAX_ACTIVE_OWNER_DIVERSITY_BONUS = 54
         const val PASSIVE_OWNER_DIVERSITY_BONUS = 1
         const val MAX_PASSIVE_OWNER_DIVERSITY_BONUS = 4
         const val MAX_PASSIVE_AD_BASE_SCORE = 6
         const val MAX_PROPAGATED_SCORE_PER_BRAND = 10
+        const val MAX_TOTAL_PROPAGATED_BRAND_SCORE = 60
+        const val TEMPORAL_BONUS_PER_EXTRA_MONTH = 12
+        const val MAX_TEMPORAL_CONSISTENCY_BONUS = 60
+        const val MAX_SEMANTIC_HUB_BONUS = 30
+        const val REDUNDANT_COTAG_MIN_POSTS = 4
+        const val REDUNDANT_COTAG_THRESHOLD = 0.60
         const val TOKEN_VOTE_WEIGHT = 3
         const val MAX_TOKEN_VOTE_BONUS = 18
 
         /**
-         * 1a. Blacklist Universale: stop-word social, hashtag generici, termini promozionali/stagionali
-         * e mega-piattaforme retail/social usate trasversalmente dagli inserzionisti su Instagram.
+         * 1a. Blacklist Universale: stop-word social, formati Reels/Edit generici, termini promozionali/stagionali
+         * e mega-piattaforme retail/social usate trasversalmente su Instagram.
          */
         private val UNIVERSAL_STOPWORDS = setOf(
             "fyp", "perte", "foryou", "foryoupage", "viral", "trending", "reels", "reel",
@@ -90,6 +104,10 @@ class InterestCompactor {
             "limited", "exclusive", "premium", "quality", "custom",
             "news", "blog", "tips", "best", "top", "free", "link", "bio", "linkinbio",
             "trend", "happy", "smile", "me", "cute", "tbt", "repost", "bhfyp", "ootd",
+            "edit", "edits", "funny", "relatable", "omgpage", "omgpageedit", "pov", "mood",
+            "aesthetic", "storytime", "besties", "bestiesforever", "couple", "couples",
+            "girls", "boys", "women", "men", "married", "goals", "lifestyle", "vibes",
+            "grwm", "fyppage", "fypシ", "friends", "family", "quotes", "quote",
             "home", "homepage", "welcome", "accedi", "login", "page", "site", "sito", "web", "app", "channel"
         )
 
@@ -221,11 +239,11 @@ class InterestCompactor {
          * 2. Suffissi social universali da rimuovere (ordinati dal più lungo al più corto).
          */
         private val SOCIAL_SUFFIXES = listOf(
-            "photography", "lifestyle", "community", "stagram", "official",
-            "lovers", "addict", "photos", "italia", "italy", "world",
-            "lover", "daily", "style", "vibes", "grams", "gram",
-            "life", "love", "pics", "club", "prep", "tips", "fans",
-            "fan", "hub", "lab", "pro", "tv", "it", "uk", "us"
+            "recommendations", "recommendation", "photography", "ishthings", "lifestyle",
+            "community", "stagram", "official", "readers", "lovers", "addict", "photos",
+            "italia", "italy", "world", "lover", "daily", "style", "vibes", "grams",
+            "edits", "gram", "life", "love", "pics", "club", "prep", "tips", "fans",
+            "recs", "edit", "tok", "fan", "hub", "lab", "pro", "tv", "it", "uk", "us"
         )
 
         /**
@@ -318,16 +336,21 @@ class InterestCompactor {
         val distinctTopicCategories: MutableSet<String> = mutableSetOf(),
         val distinctOwners: MutableSet<String> = mutableSetOf(),
         val activeOwners: MutableSet<String> = mutableSetOf(),
+        val distinctMonths: MutableSet<Int> = mutableSetOf(),
+        val mergedKeys: MutableSet<String> = mutableSetOf(),
         val uppercaseAcronyms: MutableSet<String> = mutableSetOf(),
         var authorDiversityBonus: Int = 0,
         var propagatedBrandScore: Int = 0,
+        var temporalConsistencyBonus: Int = 0,
+        var semanticHubBonus: Int = 0,
         var tokenVotingBonus: Int = 0
     ) {
         val crossSourceBonus: Int
             get() = ((distinctTopicCategories.size - 1).coerceAtLeast(0) * CROSS_SOURCE_BONUS_PER_EXTRA_CATEGORY)
 
         val totalScore: Int
-            get() = baseScore + crossSourceBonus + authorDiversityBonus + propagatedBrandScore + tokenVotingBonus
+            get() = baseScore + crossSourceBonus + authorDiversityBonus + propagatedBrandScore +
+                    temporalConsistencyBonus + semanticHubBonus + tokenVotingBonus
     }
 
     /**
@@ -342,7 +365,9 @@ class InterestCompactor {
         rawLinkTitles: List<String> = emptyList()
     ): List<UserInterestEntity> {
         val entityBuckets = mutableMapOf<String, EntityAccumulator>()
+        val entityCollapsedIndex = mutableMapOf<String, String>()
         val topicBuckets = mutableMapOf<String, MacroClusterAccumulator>()
+        val topicCollapsedIndex = mutableMapOf<String, String>()
         val locationBuckets = mutableMapOf<String, MacroClusterAccumulator>()
 
         // Raccoglie testi grezzi di entità ad alta intenzionalità e chiavi geografiche secondarie (es. regioni)
@@ -388,7 +413,11 @@ class InterestCompactor {
                     val candidate = extractCandidate(raw.rawTopic, canonicalCat, raw.weightOverride, false) ?: continue
                     val isActiveSignal = isHighIntentEntityCategory(canonicalCat)
                     val activeWeight = if (isActiveSignal) {
-                        if (canonicalCat == CATEGORY_ACCOUNT_SEGUITO) 3 else candidate.weight
+                        when (canonicalCat) {
+                            CATEGORY_ACCOUNT_SEGUITO -> 3
+                            CATEGORY_LIKED_CREATOR -> 2
+                            else -> candidate.weight
+                        }
                     } else {
                         0
                     }
@@ -399,9 +428,11 @@ class InterestCompactor {
                         entityRawTexts.add(candidate.clusterKey to raw.rawTopic)
                     }
 
-                    val existingKey = entityBuckets.entries.firstOrNull { (_, acc) ->
-                        acc.clusterKey == candidate.clusterKey || acc.collapsedKey == candidate.collapsedKey
-                    }?.key
+                    val existingKey = if (entityBuckets.containsKey(candidate.clusterKey)) {
+                        candidate.clusterKey
+                    } else {
+                        entityCollapsedIndex[candidate.collapsedKey]
+                    }
 
                     if (existingKey != null) {
                         val acc = entityBuckets[existingKey]!!
@@ -423,11 +454,12 @@ class InterestCompactor {
                             distinctActiveCategories = if (isActiveSignal) mutableSetOf(candidate.category) else mutableSetOf(),
                             uppercaseAcronyms = candidate.uppercaseAcronyms.toMutableSet()
                         )
+                        entityCollapsedIndex.putIfAbsent(candidate.collapsedKey, candidate.clusterKey)
                     }
                 }
 
                 else -> {
-                    // Topic-Native: Ricerca (word_or_phrase_searches), Interesse (Hashtag), your_topics, ads_interests
+                    // Topic-Native: Collezioni Salvate, Ricerca, Hashtag Salvati/Interesse/Piaciuti, your_topics
                     val candidate = extractCandidate(
                         raw.rawTopic,
                         canonicalCat,
@@ -435,15 +467,21 @@ class InterestCompactor {
                         raw.isExplicitMetaTopic
                     ) ?: continue
 
-                    val existingKey = topicBuckets.entries.firstOrNull { (_, acc) ->
-                        acc.clusterKey == candidate.clusterKey || acc.collapsedKey == candidate.collapsedKey
-                    }?.key
+                    val existingKey = if (topicBuckets.containsKey(candidate.clusterKey)) {
+                        candidate.clusterKey
+                    } else {
+                        topicCollapsedIndex[candidate.collapsedKey]
+                    }
+
+                    val monthBucket = toMonthBucket(raw.timestampSec)
 
                     if (existingKey != null) {
                         val acc = topicBuckets[existingKey]!!
                         acc.baseScore += candidate.weight
                         acc.occurrences += 1
                         acc.distinctTopicCategories.add(candidate.category)
+                        if (monthBucket != null) acc.distinctMonths.add(monthBucket)
+                        acc.mergedKeys.add(candidate.clusterKey)
                         acc.uppercaseAcronyms.addAll(candidate.uppercaseAcronyms)
                         acc.isExplicitMetaTopic = acc.isExplicitMetaTopic || candidate.isExplicitMetaTopic
                         if ((!acc.hasSpaces && candidate.hasSpaces) || (!acc.hasAccents && candidate.hasAccents)) {
@@ -462,15 +500,19 @@ class InterestCompactor {
                             hasSpaces = candidate.hasSpaces,
                             isExplicitMetaTopic = candidate.isExplicitMetaTopic,
                             distinctTopicCategories = mutableSetOf(candidate.category),
+                            distinctMonths = if (monthBucket != null) mutableSetOf(monthBucket) else mutableSetOf(),
+                            mergedKeys = mutableSetOf(candidate.clusterKey),
                             uppercaseAcronyms = candidate.uppercaseAcronyms.toMutableSet()
                         )
+                        topicCollapsedIndex.putIfAbsent(candidate.collapsedKey, candidate.clusterKey)
                     }
                 }
             }
         }
 
-        // Compatta le entità brand simili tra loro (es. "ekoi" + "ekoi cycling" -> affinità unificata su "ekoi")
+        // Compatta le entità brand simili tra loro con indice O(1) su prefissi di 3 caratteri
         val compactedEntities = compactEntities(entityBuckets.values)
+        val entityLookup = EntityLookupIndex(compactedEntities)
 
         // Chiavi geografiche note dell'utente (da locations_of_interest.json e profile_based_in.json):
         // usate per il Location Cross-Filter affinché le città (es. Bologna, Rimini, Modena, Cesena)
@@ -481,41 +523,81 @@ class InterestCompactor {
         val tokenSupportMap = computeCrossEntityTokenVoting(
             entityRawTexts = entityRawTexts,
             rawLinkTitles = rawLinkTitles,
-            compactedEntities = compactedEntities,
+            entityLookup = entityLookup,
             knownLocationKeys = knownLocationKeys
         )
 
-        // --- FASE 3: CO-OCCORRENZE TITOLARE <-> HASHTAG, LOCATION CROSS-FILTER & SELF-BRAND FILTER ---
+        // --- FASE 3: CO-OCCORRENZE TITOLARE <-> HASHTAG, HASHTAG <-> HASHTAG, LOCATION CROSS-FILTER & SELF-BRAND FILTER ---
         val topicKeyToOwners = mutableMapOf<String, MutableSet<String>>()
+        val topicKeyToMonths = mutableMapOf<String, MutableSet<Int>>()
+        val collapsedTopicToKeys = mutableMapOf<String, MutableSet<String>>()
+        val tagPostCounts = mutableMapOf<String, Int>()
+        val tagPairCoCounts = mutableMapOf<String, MutableMap<String, Int>>()
+        val ownerCache = mutableMapOf<String, String?>()
+        val tagCache = mutableMapOf<String, String?>()
+        var hasAnyTimestamps = topicBuckets.values.any { it.distinctMonths.isNotEmpty() }
+
         for (post in coOccurrences) {
             val normalizedOwners = post.owners.mapNotNull { rawOwner ->
-                val ownerCand = extractCandidate(rawOwner, CATEGORY_BRAND_VISUALIZZATO, null, false)
-                ownerCand?.let { resolveEntityCanonicalKey(it.clusterKey, it.collapsedKey, compactedEntities) }
+                ownerCache.getOrPut(rawOwner) {
+                    val ownerCand = extractCandidate(rawOwner, CATEGORY_BRAND_VISUALIZZATO, null, false)
+                    ownerCand?.let { entityLookup.resolveCanonicalKey(it.clusterKey, it.collapsedKey) }
+                }
             }.distinct()
 
-            if (normalizedOwners.isEmpty()) continue
+            val postMonth = toMonthBucket(post.timestampSec)
+            if (postMonth != null) hasAnyTimestamps = true
 
-            for (rawTag in post.hashtags) {
-                val tagCand = extractCandidate(rawTag, CATEGORY_HASHTAG, null, false) ?: continue
-                if (isKnownLocationTopic(tagCand.clusterKey, knownLocationKeys)) continue
-                val ownersSet = topicKeyToOwners.getOrPut(tagCand.clusterKey) { mutableSetOf() }
-                ownersSet.addAll(normalizedOwners)
+            val postTagKeys = post.hashtags.mapNotNull { rawTag ->
+                tagCache.getOrPut(rawTag) {
+                    val tagCand = extractCandidate(rawTag, CATEGORY_HASHTAG, null, false)
+                    if (tagCand == null || isKnownLocationTopic(tagCand.clusterKey, knownLocationKeys)) null else tagCand.clusterKey
+                }
+            }.distinct()
+
+            for (tagKey in postTagKeys) {
+                if (normalizedOwners.isNotEmpty()) {
+                    topicKeyToOwners.getOrPut(tagKey) { mutableSetOf() }.addAll(normalizedOwners)
+                }
+                if (postMonth != null) {
+                    topicKeyToMonths.getOrPut(tagKey) { mutableSetOf() }.add(postMonth)
+                }
+                collapsedTopicToKeys.getOrPut(tagKey.replace(" ", "")) { mutableSetOf() }.add(tagKey)
+                tagPostCounts[tagKey] = (tagPostCounts[tagKey] ?: 0) + 1
+            }
+
+            // Registra co-occorrenze Hashtag <-> Hashtag nello stesso post (per Hub Breadth & Redundant Co-Tag Suppression)
+            if (postTagKeys.size in 2..20) {
+                for (i in postTagKeys.indices) {
+                    val t1 = postTagKeys[i]
+                    val coMap1 = tagPairCoCounts.getOrPut(t1) { mutableMapOf() }
+                    for (j in i + 1 until postTagKeys.size) {
+                        val t2 = postTagKeys[j]
+                        coMap1[t2] = (coMap1[t2] ?: 0) + 1
+                        val coMap2 = tagPairCoCounts.getOrPut(t2) { mutableMapOf() }
+                        coMap2[t1] = (coMap2[t1] ?: 0) + 1
+                    }
+                }
             }
         }
 
-        // Applica Location Cross-Filter e Self-Brand Filter:
-        // 1. Esclude qualsiasi topic che coincida con una località geografica dell'utente (es. Bologna, Rimini, Modena).
-        // 2. Sopprime i Brand-Tag / Satelliti che coincidono con un'entità e compaiono con <= 1 Titolare distinto.
+        // Applica Location Cross-Filter e Self-Brand Filter
         val survivingTopics = mutableListOf<MacroClusterAccumulator>()
         for (topic in topicBuckets.values) {
             if (isKnownLocationTopic(topic.clusterKey, knownLocationKeys)) {
                 continue
             }
 
-            val ownersForTopic = findCoOccurringOwnersForKey(topic.clusterKey, topic.collapsedKey, topicKeyToOwners)
+            val ownersForTopic = mutableSetOf<String>()
+            topicKeyToOwners[topic.clusterKey]?.let { ownersForTopic.addAll(it) }
+            topicKeyToMonths[topic.clusterKey]?.let { topic.distinctMonths.addAll(it) }
+            collapsedTopicToKeys[topic.collapsedKey]?.forEach { variantKey ->
+                topicKeyToOwners[variantKey]?.let { ownersForTopic.addAll(it) }
+                topicKeyToMonths[variantKey]?.let { topic.distinctMonths.addAll(it) }
+            }
             topic.distinctOwners.addAll(ownersForTopic)
 
-            val matchedEntity = findMatchingEntity(topic.clusterKey, topic.collapsedKey, compactedEntities)
+            val matchedEntity = entityLookup.findMatch(topic.clusterKey, topic.collapsedKey)
             val tokenSupport = tokenSupportMap[topic.clusterKey]?.size ?: 0
 
             val isBrandSatellite = matchedEntity != null &&
@@ -524,8 +606,6 @@ class InterestCompactor {
                     !topic.isExplicitMetaTopic
 
             if (isBrandSatellite) {
-                // Il segnale esplicito (es. ricerca diretta del nome di un brand) potenzia l'affinità ATTIVA del brand,
-                // così da propagare ancora più forza ai macro-temi co-occorrenti con quel brand!
                 matchedEntity!!.baseScore += topic.baseScore
                 matchedEntity.distinctCategories.addAll(topic.distinctTopicCategories)
                 if (CATEGORY_RICERCA in topic.distinctTopicCategories) {
@@ -537,16 +617,35 @@ class InterestCompactor {
             }
         }
 
-        // --- FASE 4: CLUSTERING DETERMINISTICO (PREFISSO + SUFFISSO COMPOSTO + JARO-WINKLER) ---
+        // --- FASE 4: CLUSTERING DETERMINISTICO INDICIZZATO (PREFISSO + SUFFISSO COMPOSTO + JARO-WINKLER) ---
         val sortedTopics = survivingTopics.sortedWith(
             compareBy<MacroClusterAccumulator> { it.clusterKey.length }
                 .thenBy { it.clusterKey }
         )
 
         val mergedMacroClusters = mutableListOf<MacroClusterAccumulator>()
+        val macroByPrefix3 = mutableMapOf<String, MutableList<MacroClusterAccumulator>>()
+        val macroByCollapsed = mutableMapOf<String, MacroClusterAccumulator>()
+        val shortSingleWordMacros = mutableListOf<MacroClusterAccumulator>() // per suffisso composto / parola interna
+
         for (candidate in sortedTopics) {
-            val targetCluster = mergedMacroClusters.firstOrNull { existing ->
-                shouldMergeMacroClusters(existing, candidate)
+            val candPrefix3 = candidate.clusterKey.take(3)
+            var targetCluster = macroByCollapsed[candidate.collapsedKey]
+
+            if (targetCluster == null) {
+                // Controlla prima i candidati con stesso prefisso di 3 caratteri (prefisso sicuro + Jaro-Winkler)
+                targetCluster = macroByPrefix3[candPrefix3]?.firstOrNull { existing ->
+                    shouldMergeMacroClusters(existing, candidate)
+                }
+            }
+
+            if (targetCluster == null) {
+                // Controlla contenimento suffisso/parola intera contro i macro-temi a parola singola (>= 5 char)
+                targetCluster = shortSingleWordMacros.firstOrNull { existing ->
+                    candidate.clusterKey.endsWith(existing.clusterKey) ||
+                            candidate.collapsedKey.endsWith(existing.collapsedKey) ||
+                            candidate.clusterKey.split(' ').any { it == existing.clusterKey }
+                }
             }
 
             if (targetCluster != null) {
@@ -554,6 +653,8 @@ class InterestCompactor {
                 targetCluster.occurrences += candidate.occurrences
                 targetCluster.distinctTopicCategories.addAll(candidate.distinctTopicCategories)
                 targetCluster.distinctOwners.addAll(candidate.distinctOwners)
+                targetCluster.distinctMonths.addAll(candidate.distinctMonths)
+                targetCluster.mergedKeys.addAll(candidate.mergedKeys)
                 targetCluster.uppercaseAcronyms.addAll(candidate.uppercaseAcronyms)
                 targetCluster.isExplicitMetaTopic = targetCluster.isExplicitMetaTopic || candidate.isExplicitMetaTopic
 
@@ -576,6 +677,11 @@ class InterestCompactor {
                     candidate.uppercaseAcronyms
                 )
                 mergedMacroClusters.add(candidate)
+                macroByCollapsed.putIfAbsent(candidate.collapsedKey, candidate)
+                macroByPrefix3.getOrPut(candPrefix3) { mutableListOf() }.add(candidate)
+                if (candidate.clusterKey.length >= 5 && !candidate.clusterKey.contains(' ') && candidate.clusterKey !in UNIVERSAL_STOPWORDS) {
+                    shortSingleWordMacros.add(candidate)
+                }
             }
         }
 
@@ -586,19 +692,22 @@ class InterestCompactor {
 
         for (cluster in mergedMacroClusters) {
             val supportCount = tokenSupportMap[cluster.clusterKey]?.size ?: 0
+            val hasActiveTopicSource = CATEGORY_SAVED_COLLECTION in cluster.distinctTopicCategories ||
+                    CATEGORY_SAVED_HASHTAG in cluster.distinctTopicCategories ||
+                    CATEGORY_INTERESTED_HASHTAG in cluster.distinctTopicCategories ||
+                    CATEGORY_LIKED_HASHTAG in cluster.distinctTopicCategories
             val hasExplicitUserValidation = cluster.isExplicitMetaTopic ||
                     CATEGORY_RICERCA in cluster.distinctTopicCategories ||
+                    CATEGORY_SAVED_COLLECTION in cluster.distinctTopicCategories ||
                     supportCount >= 2
 
-            // Classifica i Titolari co-occorrenti tra ATTIVI (link/ricerche/salvati/seguiti) e PASSIVI (solo impressioni ad)
+            // Classifica i Titolari co-occorrenti tra ATTIVI (link/ricerche/salvati/seguiti/like) e PASSIVI (solo impressioni ad)
             var activeOwnersCount = 0
             var passiveOwnersCount = 0
             var propagatedFromActiveBrands = 0
 
             for (ownerKey in cluster.distinctOwners) {
-                val entity = compactedEntities.firstOrNull {
-                    it.clusterKey == ownerKey || it.collapsedKey == ownerKey
-                }
+                val entity = entityLookup.getByKey(ownerKey)
                 val activeAffinity = entity?.activeAffinityScore ?: 0
                 if (activeAffinity > 0) {
                     activeOwnersCount++
@@ -609,20 +718,50 @@ class InterestCompactor {
                 }
             }
 
-            // 1. Propagazione Brand -> Macro-Interesse:
-            //    Propagano SOLO i brand con interazione ATTIVA dell'utente, e SOLO se il tema è confermato
-            //    da almeno 2 Titolari distinti oppure da validazione esplicita dell'utente (Ricerca / your_topics / Token Voting).
+            // 1. Compressione sub-lineare del baseScore (più severa se il tema è concentrato in 1 solo mese
+            //    come un hype passeggero, più generosa se è stabile nel tempo o è una Collezione Salvata)
+            val hasCollectionBoost = CATEGORY_SAVED_COLLECTION in cluster.distinctTopicCategories
+            val isTemporalSpike = hasAnyTimestamps && cluster.distinctMonths.size == 1 && !hasCollectionBoost
+            if (isTemporalSpike && cluster.baseScore > 20) {
+                cluster.baseScore = 20 + (kotlin.math.sqrt((cluster.baseScore - 20).toDouble()) * 3.0).toInt()
+            } else if (cluster.baseScore > 30) {
+                cluster.baseScore = 30 + (kotlin.math.sqrt((cluster.baseScore - 30).toDouble()) * 5.0).toInt()
+            }
+            if (hasCollectionBoost) {
+                cluster.baseScore += 30
+            }
+
+            // 2. Temporal Consistency Bonus: premia i veri Macro-Interessi duraturi distribuiti su molti mesi diversi
+            if (cluster.distinctMonths.size >= 2) {
+                cluster.temporalConsistencyBonus = minOf(
+                    MAX_TEMPORAL_CONSISTENCY_BONUS,
+                    (cluster.distinctMonths.size - 1) * TEMPORAL_BONUS_PER_EXTRA_MONTH
+                )
+            }
+
+            // 3. Semantic Hub Bonus: premia i macro-argomenti che fanno da ponte tra molti contesti/co-tag distinti
+            val distinctCoTags = mutableSetOf<String>()
+            for (k in cluster.mergedKeys) {
+                tagPairCoCounts[k]?.keys?.let { distinctCoTags.addAll(it) }
+            }
+            distinctCoTags.removeAll(cluster.mergedKeys)
+            if (distinctCoTags.size >= 5) {
+                cluster.semanticHubBonus = minOf(
+                    MAX_SEMANTIC_HUB_BONUS,
+                    (kotlin.math.sqrt(distinctCoTags.size.toDouble()) * 3.5).toInt()
+                )
+            }
+
+            // 4. Propagazione Brand -> Macro-Interesse (con tetto globale per evitare overflow da centinaia di creator)
             if (cluster.distinctOwners.size >= 2 || hasExplicitUserValidation) {
-                cluster.propagatedBrandScore = propagatedFromActiveBrands
+                cluster.propagatedBrandScore = minOf(MAX_TOTAL_PROPAGATED_BRAND_SCORE, propagatedFromActiveBrands)
             } else {
                 cluster.propagatedBrandScore = 0
             }
 
-            // 2. Author Diversity Bonus differenziato:
-            //    - Titolari ATTIVI: +6 punti ciascuno (oltre il primo, o +3 se co-occorre con altri)
-            //    - Titolari PASSIVI (solo annunci visti/skippati): +1 ciascuno con tetto rigoroso di +4
+            // 2. Author Diversity Bonus differenziato (con tetto per mantenere equilibrio con baseScore e collezioni)
             val activeDiversity = if (activeOwnersCount >= 2) {
-                (activeOwnersCount - 1) * ACTIVE_OWNER_DIVERSITY_BONUS
+                minOf(MAX_ACTIVE_OWNER_DIVERSITY_BONUS, (activeOwnersCount - 1) * ACTIVE_OWNER_DIVERSITY_BONUS)
             } else if (activeOwnersCount == 1 && passiveOwnersCount >= 1) {
                 ACTIVE_OWNER_DIVERSITY_BONUS / 2
             } else {
@@ -634,15 +773,19 @@ class InterestCompactor {
             )
             cluster.authorDiversityBonus = activeDiversity + passiveDiversity
 
-            // 3. Tetto al baseScore per temi puramente PASSIVI
-            if (!hasExplicitUserValidation && activeOwnersCount == 0) {
+            // 3. Tetto al baseScore per temi puramente PASSIVI o single-advertiser
+            if (!hasExplicitUserValidation && !hasActiveTopicSource && activeOwnersCount == 0) {
                 if (cluster.distinctOwners.size == 1) {
                     cluster.baseScore = minOf(cluster.baseScore, 2)
                 } else if (cluster.distinctOwners.size >= 2) {
                     cluster.baseScore = minOf(cluster.baseScore, MAX_PASSIVE_AD_BASE_SCORE)
                 }
-            } else if (!hasExplicitUserValidation && cluster.distinctOwners.size == 1) {
+            } else if (!hasExplicitUserValidation && cluster.distinctOwners.size == 1 && !hasActiveTopicSource) {
                 cluster.baseScore = minOf(cluster.baseScore, 2)
+            } else if (!hasExplicitUserValidation && cluster.distinctOwners.size == 1 && hasActiveTopicSource) {
+                // Anche in post piaciuti/salvati, un hashtag usato da 1 solo creator (es. tag personale di un influencer)
+                // non deve dominare sui veri macro-interessi condivisi da più creator
+                cluster.baseScore = minOf(cluster.baseScore, 6)
             }
 
             // 4. Bonus da Cross-Entity Token Voting
@@ -651,13 +794,14 @@ class InterestCompactor {
             }
 
             // 5. Confidence Gate anti-rumore passivo:
-            //    Quando è presente un grafo di annunci (ads_viewed), scarta gli hashtag oscuri o casuali
-            //    provenienti da 1-2 inserzionisti passivi mai cliccati (es. #yourenextwatch, #beaucastel, #familleperrin)
-            //    anziché usarli come riempitivo fino a 20 voci.
+            //    Passano i temi validati esplicitamente (collezioni salvate, ricerche, your_topics, token voting),
+            //    i temi provenienti da interazioni attive (saved_posts, liked_posts, Vedi altro) con evidenza multi-post/multi-autore,
+            //    oppure temi con forte ricorrenza trasversale (>= 3 autori e >= 4 occorrenze).
             val passesConfidenceGate = if (!hasCoOccurrenceGraph) {
                 true
             } else {
                 hasExplicitUserValidation ||
+                        (hasActiveTopicSource && (cluster.distinctOwners.size >= 2 || cluster.occurrences >= 3)) ||
                         (activeOwnersCount >= 1 && (cluster.distinctOwners.size >= 2 || cluster.occurrences >= 2)) ||
                         (cluster.distinctOwners.size >= 3 && cluster.occurrences >= 4)
             }
@@ -735,16 +879,53 @@ class InterestCompactor {
             }
         }
 
-        // Ordinamento finale: Top-20 Macro-Interessi + Top-5 Luoghi di Interesse
-        val topMacroInterests = finalMacroPool
+        // Ordinamento iniziale + Redundant Co-Tag Suppression (P(Parent | Child) >= 0.60):
+        // se un tag secondario (es. nome di un personaggio/attore di una serie) compare quasi sempre SOLO
+        // dentro post che contengono già un tema più forte, viene soppresso per non occupare 5-6 posti in Top-15.
+        val preRankedMacros = finalMacroPool
             .sortedWith(
                 compareByDescending<MacroClusterAccumulator> { it.totalScore }
+                    .thenByDescending { it.distinctMonths.size }
                     .thenByDescending { it.activeOwners.size }
                     .thenByDescending { it.distinctOwners.size }
                     .thenByDescending { it.occurrences }
                     .thenBy { it.displayTopic }
             )
-            .take(MAX_MACRO_INTERESTS)
+
+        val selectedMacros = mutableListOf<MacroClusterAccumulator>()
+        for (candidate in preRankedMacros) {
+            if (selectedMacros.size >= MAX_MACRO_INTERESTS) break
+
+            val isProtectedExplicit = CATEGORY_SAVED_COLLECTION in candidate.distinctTopicCategories ||
+                    CATEGORY_RICERCA in candidate.distinctTopicCategories ||
+                    candidate.isExplicitMetaTopic
+
+            val isRedundantChild = if (isProtectedExplicit || tagPostCounts.isEmpty()) {
+                false
+            } else {
+                val candPosts = candidate.mergedKeys.sumOf { tagPostCounts[it] ?: 0 }
+                if (candPosts < REDUNDANT_COTAG_MIN_POSTS) {
+                    false
+                } else {
+                    selectedMacros.any { parent ->
+                        var coCount = 0
+                        for (ck in candidate.mergedKeys) {
+                            val coMap = tagPairCoCounts[ck] ?: continue
+                            for (pk in parent.mergedKeys) {
+                                coCount += coMap[pk] ?: 0
+                            }
+                        }
+                        (coCount.toDouble() / candPosts.toDouble()) >= REDUNDANT_COTAG_THRESHOLD
+                    }
+                }
+            }
+
+            if (!isRedundantChild) {
+                selectedMacros.add(candidate)
+            }
+        }
+
+        val topMacroInterests = selectedMacros.take(MAX_MACRO_INTERESTS)
 
         val topLocations = mergedLocations
             .sortedWith(
@@ -778,15 +959,19 @@ class InterestCompactor {
     }
 
     /**
-     * Compatta i brand/entità per prefisso e fuzzy matching prima della propagazione verso i macro-temi.
+     * Compatta i brand/entità per prefisso e fuzzy matching usando un indice O(1) su `collapsedKey`
+     * e prefissi di 3 caratteri (evitando confronti O(N²) su archivi con migliaia di creator).
      */
     private fun compactEntities(entities: Collection<EntityAccumulator>): List<EntityAccumulator> {
         val sorted = entities.sortedWith(compareBy<EntityAccumulator> { it.clusterKey.length }.thenBy { it.clusterKey })
         val merged = mutableListOf<EntityAccumulator>()
+        val byCollapsed = mutableMapOf<String, EntityAccumulator>()
+        val byPrefix3 = mutableMapOf<String, MutableList<EntityAccumulator>>()
+
         for (cand in sorted) {
-            val target = merged.firstOrNull { existing ->
+            val p3 = cand.clusterKey.take(3)
+            val target = byCollapsed[cand.collapsedKey] ?: byPrefix3[p3]?.firstOrNull { existing ->
                 existing.clusterKey == cand.clusterKey ||
-                        existing.collapsedKey == cand.collapsedKey ||
                         (existing.clusterKey.length >= 5 && (cand.clusterKey.startsWith(existing.clusterKey) || cand.collapsedKey.startsWith(existing.collapsedKey))) ||
                         (existing.clusterKey.length >= 3 && cand.clusterKey.startsWith("${existing.clusterKey} ")) ||
                         isFuzzyMatch(existing.clusterKey, cand.clusterKey)
@@ -800,9 +985,60 @@ class InterestCompactor {
                 target.uppercaseAcronyms.addAll(cand.uppercaseAcronyms)
             } else {
                 merged.add(cand)
+                byCollapsed.putIfAbsent(cand.collapsedKey, cand)
+                byPrefix3.getOrPut(p3) { mutableListOf() }.add(cand)
             }
         }
         return merged
+    }
+
+    /**
+     * Indice veloce per il lookup O(1) / sub-lineare delle entità compattate durante il
+     * Self-Brand Filter, la costruzione del grafo di co-occorrenza e il Token Voting.
+     */
+    private inner class EntityLookupIndex(entities: List<EntityAccumulator>) {
+        private val byKey = HashMap<String, EntityAccumulator>(entities.size * 2)
+        private val byCollapsed = HashMap<String, EntityAccumulator>(entities.size * 2)
+        private val byPrefix3 = HashMap<String, MutableList<EntityAccumulator>>()
+        private val longBrandKeys = ArrayList<EntityAccumulator>()
+
+        init {
+            for (e in entities) {
+                byKey.putIfAbsent(e.clusterKey, e)
+                byCollapsed.putIfAbsent(e.collapsedKey, e)
+                byPrefix3.getOrPut(e.clusterKey.take(3)) { mutableListOf() }.add(e)
+                if (e.clusterKey.length >= 5 && !e.clusterKey.contains(' ')) {
+                    longBrandKeys.add(e)
+                }
+            }
+        }
+
+        fun getByKey(key: String): EntityAccumulator? = byKey[key] ?: byCollapsed[key.replace(" ", "")]
+
+        fun resolveCanonicalKey(ownerKey: String, ownerCollapsed: String): String {
+            return findMatch(ownerKey, ownerCollapsed)?.clusterKey ?: ownerKey
+        }
+
+        fun findMatch(key: String, collapsedKey: String): EntityAccumulator? {
+            byKey[key]?.let { return it }
+            byCollapsed[collapsedKey]?.let { return it }
+
+            val p3 = key.take(3)
+            byPrefix3[p3]?.firstOrNull { entity ->
+                (entity.clusterKey.length >= 5 && (key.startsWith(entity.clusterKey) || collapsedKey.startsWith(entity.collapsedKey))) ||
+                        (key.length >= 5 && (entity.clusterKey.startsWith(key) || entity.collapsedKey.startsWith(collapsedKey))) ||
+                        (entity.clusterKey.length >= 3 && key.startsWith("${entity.clusterKey} ")) ||
+                        isFuzzyMatch(entity.clusterKey, key)
+            }?.let { return it }
+
+            // Controllo substring solo per hashtag lunghi (>= 8 char, es. "wearemageneus" contiene "magene")
+            if (collapsedKey.length >= 8) {
+                longBrandKeys.firstOrNull { entity ->
+                    collapsedKey.contains(entity.collapsedKey)
+                }?.let { return it }
+            }
+            return null
+        }
     }
 
     /**
@@ -813,7 +1049,7 @@ class InterestCompactor {
     private fun computeCrossEntityTokenVoting(
         entityRawTexts: List<Pair<String, String>>,
         rawLinkTitles: List<String>,
-        compactedEntities: List<EntityAccumulator>,
+        entityLookup: EntityLookupIndex,
         knownLocationKeys: Set<String>
     ): Map<String, MutableSet<String>> {
         val tokenToEntities = mutableMapOf<String, MutableSet<String>>()
@@ -824,7 +1060,7 @@ class InterestCompactor {
 
             val cleaned = cleanRawString(fixed.replace(DOTTED_CORPORATE_REGEX, " "))
             val tokens = cleaned.split(' ').filter { it.isNotBlank() }
-            if (tokens.size < 2) return // Solo frasi/nomi composti contribuiscono al token voting
+            if (tokens.size < 2) return
 
             for (rawTok in tokens) {
                 val key = toAccentFreeKey(rawTok)
@@ -842,7 +1078,6 @@ class InterestCompactor {
                 }
                 if (key.none { it.isLetter() }) continue
 
-                // Evita che un brand voti per il proprio stesso nome (es. "Nikon" dentro "Nikon Italia" o "Nikon Z8 | Nikon.com")
                 if (key == canonicalOwnerKey ||
                     (canonicalOwnerKey.length >= 4 && key.startsWith(canonicalOwnerKey)) ||
                     (key.length >= 4 && canonicalOwnerKey.startsWith(key))
@@ -855,12 +1090,12 @@ class InterestCompactor {
         }
 
         for ((rawOwnerKey, rawText) in entityRawTexts) {
-            val canonicalOwner = resolveEntityCanonicalKey(rawOwnerKey, rawOwnerKey.replace(" ", ""), compactedEntities)
+            val canonicalOwner = entityLookup.resolveCanonicalKey(rawOwnerKey, rawOwnerKey.replace(" ", ""))
             processText(canonicalOwner, rawText)
         }
         rawLinkTitles.forEachIndexed { idx, title ->
             val linkOwner = extractCandidate(title, CATEGORY_LINK_VISITATO, null, false)?.let {
-                resolveEntityCanonicalKey(it.clusterKey, it.collapsedKey, compactedEntities)
+                entityLookup.resolveCanonicalKey(it.clusterKey, it.collapsedKey)
             } ?: "link_$idx"
             processText(linkOwner, title)
         }
@@ -919,7 +1154,8 @@ class InterestCompactor {
         CATEGORY_LINK_VISITATO,
         CATEGORY_PROFILO_CERCATO,
         CATEGORY_POST_SALVATO,
-        CATEGORY_ACCOUNT_SEGUITO -> true
+        CATEGORY_ACCOUNT_SEGUITO,
+        CATEGORY_LIKED_CREATOR -> true
         else -> false
     }
 
@@ -973,7 +1209,8 @@ class InterestCompactor {
         CATEGORY_BRAND_VISUALIZZATO,
         CATEGORY_BRAND_AFFINE,
         CATEGORY_BRAND,
-        CATEGORY_ACCOUNT_SEGUITO -> true
+        CATEGORY_ACCOUNT_SEGUITO,
+        CATEGORY_LIKED_CREATOR -> true
         else -> false
     }
 
@@ -1069,7 +1306,10 @@ class InterestCompactor {
             return true
         }
 
-        // 1. Prefisso sicuro
+        // 1. Prefisso sicuro o plurale regolare su radice >= 4 (es. book <- books, bike <- bikes, game <- games)
+        if (shortKey.length >= 4 && !shortKey.contains(' ') && (longKey == "${shortKey}s" || longKey == "${shortKey}es")) {
+            return true
+        }
         if (shortKey.length >= 5 && (longKey.startsWith(shortKey) || candidate.collapsedKey.startsWith(existing.collapsedKey))) {
             return true
         }
@@ -1317,7 +1557,8 @@ class InterestCompactor {
             "us" -> false
             "it" -> rootLower.length >= 4 && PROTECTED_IT_ENDINGS.none { fullWordLower.endsWith(it) }
             "uk", "tv" -> rootLower.length >= 4
-            "pro", "fan", "hub", "lab" -> rootLower.length >= 4
+            "pro", "fan", "hub", "lab", "tok" -> rootLower.length >= 4
+            "edit", "edits" -> rootLower.length >= 4 && fullWordLower !in setOf("credit", "credits", "reddit", "accredit", "audit", "audits")
             "gram" -> (rootLower.length >= 4 && rootLower !in EXCLUDED_GRAM_ROOTS) ||
                     (rootLower.length == 3 && rootLower !in EXCLUDED_THREE_LETTER_ROOTS)
             else -> rootLower.length >= 4 ||
@@ -1523,6 +1764,11 @@ class InterestCompactor {
         val lower = rawCategory.lowercase(Locale.ROOT).trim()
         return when {
             rawCategory == CATEGORY_MACRO_INTEREST || lower == "macro-interesse" -> CATEGORY_MACRO_INTEREST
+            rawCategory == CATEGORY_SAVED_COLLECTION || lower == "collezione salvata" -> CATEGORY_SAVED_COLLECTION
+            rawCategory == CATEGORY_SAVED_HASHTAG || lower == "hashtag salvato" -> CATEGORY_SAVED_HASHTAG
+            rawCategory == CATEGORY_INTERESTED_HASHTAG || lower == "hashtag interesse" -> CATEGORY_INTERESTED_HASHTAG
+            rawCategory == CATEGORY_LIKED_HASHTAG || lower == "hashtag piaciuto" -> CATEGORY_LIKED_HASHTAG
+            rawCategory == CATEGORY_LIKED_CREATOR || lower == "creator piaciuto" -> CATEGORY_LIKED_CREATOR
             rawCategory == CATEGORY_RICERCA || lower == "word_or_phrase_searches" || lower == "ricerca" -> CATEGORY_RICERCA
             rawCategory == CATEGORY_PROFILO_CERCATO || lower == "profile_searches" || lower == "profilo cercato" -> CATEGORY_PROFILO_CERCATO
             rawCategory == CATEGORY_POST_SALVATO || lower == "saved_posts" || lower == "post salvato" -> CATEGORY_POST_SALVATO
@@ -1533,20 +1779,26 @@ class InterestCompactor {
             rawCategory == CATEGORY_BRAND || lower.contains("brand") -> CATEGORY_BRAND_AFFINE
             rawCategory == CATEGORY_ACCOUNT_SEGUITO || lower == "following" || lower == "account seguito" -> CATEGORY_ACCOUNT_SEGUITO
             lower.contains("not_interest") && !lower.contains("interested_or_not_interested") -> null
-            lower.contains("hide_stor") || lower.contains("suggest") || lower.contains("favorit") -> null
+            lower.contains("hide_stor") || lower.contains("suggest") || lower.contains("favorit") || lower.contains("see_less") -> null
             else -> CATEGORY_HASHTAG
         }
     }
 
     fun getCategoryDefaultWeight(category: String): Int = when (category) {
+        CATEGORY_SAVED_COLLECTION -> 12
         CATEGORY_RICERCA,
         CATEGORY_PROFILO_CERCATO,
         CATEGORY_POST_SALVATO,
         CATEGORY_LINK_VISITATO -> 5
 
-        CATEGORY_MACRO_INTEREST -> 4
+        CATEGORY_MACRO_INTEREST,
+        CATEGORY_SAVED_HASHTAG -> 4
+
+        CATEGORY_INTERESTED_HASHTAG -> 3
 
         CATEGORY_HASHTAG,
+        CATEGORY_LIKED_HASHTAG,
+        CATEGORY_LIKED_CREATOR,
         CATEGORY_BRAND_VISUALIZZATO -> 2
 
         CATEGORY_BRAND_AFFINE,
@@ -1555,6 +1807,16 @@ class InterestCompactor {
 
         CATEGORY_LOCATION -> 2
         else -> 1
+    }
+
+    /**
+     * Converte un timestamp epoch (in secondi o millisecondi) in un indice mensile discreto (blocchi da 30 giorni)
+     * per calcolare la consistenza temporale (`distinctMonths`) senza allocazioni di `Calendar`.
+     */
+    private fun toMonthBucket(timestamp: Long?): Int? {
+        if (timestamp == null || timestamp <= 0L) return null
+        val seconds = if (timestamp > 10_000_000_000L) timestamp / 1000L else timestamp
+        return (seconds / 2_592_000L).toInt()
     }
 
     /**
