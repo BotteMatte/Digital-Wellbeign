@@ -151,4 +151,45 @@ class OnboardingPreferencesTest {
 
         assertEquals(testUri, onboardingPrefs.downloadTreeUri)
     }
+
+    @Test
+    fun testThresholds_defaultsAre12And20() {
+        assertEquals(12, onboardingPrefs.preAlertThreshold)
+        assertEquals(20, onboardingPrefs.interventionThreshold)
+    }
+
+    @Test
+    fun testThresholds_persistenceAndResetStatusPreservation() {
+        onboardingPrefs.setThresholds(10, 18)
+        assertEquals(10, onboardingPrefs.preAlertThreshold)
+        assertEquals(18, onboardingPrefs.interventionThreshold)
+
+        onboardingPrefs.markRequestWaiting(9999L)
+        onboardingPrefs.resetStatus()
+        assertEquals(10, onboardingPrefs.preAlertThreshold)
+        assertEquals(18, onboardingPrefs.interventionThreshold)
+    }
+
+    @Test
+    fun testThresholds_clampingAndStrictOrdering() {
+        onboardingPrefs.setThresholds(-5, 100)
+        assertEquals(1, onboardingPrefs.preAlertThreshold)
+        assertEquals(50, onboardingPrefs.interventionThreshold)
+
+        // preAlert == intervention -> intervention pushed to preAlert + 1
+        onboardingPrefs.setThresholds(20, 20)
+        assertEquals(20, onboardingPrefs.preAlertThreshold)
+        assertEquals(21, onboardingPrefs.interventionThreshold)
+
+        // preAlert == 49, intervention == 10 -> intervention = 50, preAlert = 49
+        onboardingPrefs.setThresholds(49, 10)
+        assertEquals(49, onboardingPrefs.preAlertThreshold)
+        assertEquals(50, onboardingPrefs.interventionThreshold)
+
+        // Corrupted persisted values normalized on read
+        preferencesMap["pre_alert_threshold"] = 50
+        preferencesMap["intervention_threshold"] = 50
+        assertEquals(49, onboardingPrefs.preAlertThreshold)
+        assertEquals(50, onboardingPrefs.interventionThreshold)
+    }
 }

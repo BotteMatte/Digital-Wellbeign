@@ -5,11 +5,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Singleton che traccia lo stato in tempo reale della sessione social attiva,
- * lo stato di esecuzione del servizio [UsageMonitorService] e le metriche di interazione
- * raccolte da [InstagramScraperService] (scroll, click, dwell time, doomscrolling e snippet catturati).
+ * Fasi del ciclo di intervento visivo su Instagram guidate dal punteggio pesato degli scroll.
+ */
+enum class InterventionPhase {
+    NONE,
+    PRE_ALERT,
+    INTERVENTION
+}
+
+/**
+ * Singleton thread-safe che traccia lo stato in tempo reale della sessione social attiva,
+ * lo stato di esecuzione del servizio [UsageMonitorService], le metriche grezze di interazione
+ * raccolte da [InstagramScraperService] e la macchina a stati a due fasi pesata sul dwell time.
  */
 object ActiveSessionTracker {
+
+    const val INSTAGRAM_PACKAGE = "com.instagram.android"
+
+    const val DEFAULT_PRE_ALERT_THRESHOLD = 12
+    const val DEFAULT_INTERVENTION_THRESHOLD = 20
+    const val MIN_PRE_ALERT = 1
+    const val MAX_PRE_ALERT = 49
+    const val MIN_INTERVENTION = 2
+    const val MAX_INTERVENTION = 50
+
+    const val FAST_DWELL_MS = 4_500L
+    const val PAUSE_DWELL_MS = 15_000L
+
+    private val stateLock = Any()
 
     // --- Servizio e Sessione (Fase 3) ---
     private val _isServiceRunning = MutableStateFlow(false)
@@ -40,12 +63,18 @@ object ActiveSessionTracker {
     private val _hasEverBeenPassiveInSession = MutableStateFlow(false)
     val hasEverBeenPassiveInSession: StateFlow<Boolean> = _hasEverBeenPassiveInSession.asStateFlow()
 
-    // --- Soglia e Trigger di Intervento Digital Wellbeing ---
-    private val _scrollThresholdForIntervention = MutableStateFlow(15)
-    val scrollThresholdForIntervention: StateFlow<Int> = _scrollThresholdForIntervention.asStateFlow()
+    // --- Macchina a Stati Dwell-Weighted a Due Fasi ---
+    private val _weightedScrollScore = MutableStateFlow(0.0)
+    val weightedScrollScore: StateFlow<Double> = _weightedScrollScore.asStateFlow()
 
-    private val _shouldTriggerWellbeingIntervention = MutableStateFlow(false)
-    val shouldTriggerWellbeingIntervention: StateFlow<Boolean> = _shouldTriggerWellbeingIntervention.asStateFlow()
+    private val _preAlertThreshold = MutableStateFlow(DEFAULT_PRE_ALERT_THRESHOLD)
+    val preAlertThreshold: StateFlow<Int> = _preAlertThreshold.asStateFlow()
+
+    private val _interventionThreshold = MutableStateFlow(DEFAULT_INTERVENTION_THRESHOLD)
+    val interventionThreshold: StateFlow<Int> = _interventionThreshold.asStateFlow()
+
+    private val _interventionPhase = MutableStateFlow(InterventionPhase.NONE)
+    val interventionPhase: StateFlow<InterventionPhase> = _interventionPhase.asStateFlow()
 
     private val _lastCapturedSnippets = MutableStateFlow<List<String>>(emptyList())
     val lastCapturedSnippets: StateFlow<List<String>> = _lastCapturedSnippets.asStateFlow()
@@ -61,69 +90,141 @@ object ActiveSessionTracker {
     private val dwellTimesHistory = mutableListOf<Long>()
 
     /**
-     * Aggiorna lo stato di esecuzione del servizio in foreground.
+     * Normalizza le soglie garantendo [MIN_PRE_ALERT]..[MAX_PRE_ALERT],
+     * [MIN_INTERVENTION]..[MAX_INTERVENTION] e l'invariante `preAlert < intervention`.
      */
-    fun setServiceRunning(running: Boolean) {
-        _isServiceRunning.value = running
+    fun normalizeThresholds(preAlert: Int, intervention: Int): Pair<Int, Int> {
+        var pre = preAlert.coerceIn(MIN_PRE_ALERT, MAX_PRE_ALERT)
+        var inter = intervention.coerceIn(MIN_INTERVENTION, MAX_INTERVENTION)
+        if (pre >= inter) {
+            inter = (pre + 1).coerceAtMost(MAX_INTERVENTION)
+            pre = (inter - 1).coerceAtLeast(MIN_PRE_ALERT)
+        }
+        return pre to inter
     }
 
     /**
-     * Avvia il tracking di una nuova sessione social attiva, resettando i contatori della sessione precedente.
+     * Calcola il peso dello scroll in base al tempo trascorso sul contenuto precedente:
+     * - `<= 4500ms` (incluso `0ms`): peso `1.0`
+     * - `>= 15000ms`: peso `0.0`
+     * - Decadimento lineare nell'intervallo `(4500ms, 15000ms)`.
+     */
+    fun computeScrollWeight(dwellMs: Long): Double = when {
+        dwellMs <= FAST_DWELL_MS -> 1.0
+        dwellMs >= PAUSE_DWELL_MS -> 0.0
+        else -> (PAUSE_DWELL_MS - dwellMs).toDouble() / (PAUSE_DWELL_MS - FAST_DWELL_MS).toDouble()
+    }
+
+    /**
+     * Aggiorna lo stato di esecuzione del servizio in foreground.
+     */
+    fun setServiceRunning(running: Boolean) {
+        synchronized(stateLock) {
+            _isServiceRunning.value = running
+        }
+    }
+
+    /**
+     * Inizializza una sessione Instagram pendente durante la finestra 0–3s precedente
+     * al poll di [UsageMonitorService], azzerando una sola volta le metriche della sessione chiusa.
+     */
+    fun primeInstagramSessionIfNeeded() {
+        synchronized(stateLock) {
+            if (_activePackage.value == null && _isServiceRunning.value) {
+                _activePackage.value = INSTAGRAM_PACKAGE
+                resetMetricsLocked()
+            }
+        }
+    }
+
+    /**
+     * Avvia il tracking di una nuova sessione social attiva.
+     * Se la sessione è già stata preparata per [packageName] con `activeSessionId == null`,
+     * associa [sessionId] senza azzerare gli scroll iniziali già registrati.
      */
     fun startSession(sessionId: Long, packageName: String) {
-        _activeSessionId.value = sessionId
-        _activePackage.value = packageName
-        _activeSessionDurationSec.value = 0L
-        resetMetrics()
+        synchronized(stateLock) {
+            if (_activePackage.value == packageName && _activeSessionId.value == null) {
+                _activeSessionId.value = sessionId
+            } else {
+                _activeSessionId.value = sessionId
+                _activePackage.value = packageName
+                _activeSessionDurationSec.value = 0L
+                resetMetricsLocked()
+            }
+        }
     }
 
     /**
      * Aggiorna la durata in secondi della sessione corrente.
      */
     fun updateDuration(durationSec: Long) {
-        _activeSessionDurationSec.value = durationSec
-    }
-
-    /**
-     * Imposta una soglia personalizzata del numero di scroll per l'intervento di Digital Wellbeing.
-     */
-    fun setScrollThreshold(count: Int) {
-        _scrollThresholdForIntervention.value = count
-    }
-
-    /**
-     * Consuma e resetta il trigger di intervento (es. dopo aver mostrato l'overlay di pausa o reindirizzato).
-     */
-    fun consumeInterventionTrigger() {
-        _shouldTriggerWellbeingIntervention.value = false
-    }
-
-    /**
-     * Registra un evento di scroll (TYPE_VIEW_SCROLLED), aggiorna il dwell time e rivaluta
-     * se la sessione corrente rientra nei criteri di doomscrolling passivo e se supera la soglia di scroll.
-     */
-    fun recordScroll(now: Long = System.currentTimeMillis(), dwellMs: Long = 0L) {
-        _scrollCountInSession.value += 1
-
-        val isInstagramActive = _activePackage.value == "com.instagram.android"
-        if (isInstagramActive && _scrollCountInSession.value >= _scrollThresholdForIntervention.value) {
-            _shouldTriggerWellbeingIntervention.value = true
+        synchronized(stateLock) {
+            _activeSessionDurationSec.value = durationSec
         }
+    }
 
-        recentScrollTimestamps.add(now)
-        val windowStart = now - PASSIVE_WINDOW_MS
-        recentScrollTimestamps.removeAll { it < windowStart }
-
-        if (dwellMs > 0L) {
-            dwellTimesHistory.add(dwellMs)
-            if (dwellTimesHistory.size > 25) {
-                dwellTimesHistory.removeAt(0)
+    /**
+     * Aggiorna le soglie di pre-allerta e intervento applicando il clamping canonico.
+     * Rivaluta la fase attiva solo se Instagram è attualmente in primo piano.
+     */
+    fun setThresholds(preAlert: Int, intervention: Int) {
+        synchronized(stateLock) {
+            val (normalizedPre, normalizedInter) = normalizeThresholds(preAlert, intervention)
+            _preAlertThreshold.value = normalizedPre
+            _interventionThreshold.value = normalizedInter
+            if (_activePackage.value == INSTAGRAM_PACKAGE) {
+                evaluateInterventionPhaseLocked()
             }
-            val avg = dwellTimesHistory.average().toLong()
-            _averageDwellTimeMs.value = avg
         }
+    }
 
-        evaluatePassiveScrolling(now)
+    /**
+     * Azzera il ciclo di intervento pesato (`weightedScrollScore = 0.0`, `interventionPhase = NONE`)
+     * preservando i contatori grezzi della sessione corrente.
+     */
+    fun resetInterventionCycle() {
+        synchronized(stateLock) {
+            _weightedScrollScore.value = 0.0
+            _interventionPhase.value = InterventionPhase.NONE
+        }
+    }
+
+    /**
+     * Registra un evento di scroll (`TYPE_VIEW_SCROLLED`), aggiorna sempre le metriche grezze
+     * e, se Instagram è attivo e non è già in fase [InterventionPhase.INTERVENTION],
+     * accumula il peso calcolato da [computeScrollWeight] e aggiorna [interventionPhase].
+     */
+    fun recordScroll(
+        now: Long = System.currentTimeMillis(),
+        dwellMs: Long = 0L,
+        sourcePackage: String? = null
+    ) {
+        synchronized(stateLock) {
+            _scrollCountInSession.value += 1
+
+            recentScrollTimestamps.add(now)
+            val windowStart = now - PASSIVE_WINDOW_MS
+            recentScrollTimestamps.removeAll { it < windowStart }
+
+            if (dwellMs > 0L) {
+                dwellTimesHistory.add(dwellMs)
+                if (dwellTimesHistory.size > 25) {
+                    dwellTimesHistory.removeAt(0)
+                }
+                val avg = dwellTimesHistory.average().toLong()
+                _averageDwellTimeMs.value = avg
+            }
+
+            evaluatePassiveScrollingLocked(now)
+
+            val isInstagramActive =
+                _activePackage.value == INSTAGRAM_PACKAGE || sourcePackage == INSTAGRAM_PACKAGE
+            if (isInstagramActive && _interventionPhase.value != InterventionPhase.INTERVENTION) {
+                _weightedScrollScore.value += computeScrollWeight(dwellMs)
+                evaluateInterventionPhaseLocked()
+            }
+        }
     }
 
     /**
@@ -131,15 +232,28 @@ object ActiveSessionTracker {
      * e rivaluta lo stato di doomscrolling.
      */
     fun recordActiveInteraction(now: Long = System.currentTimeMillis()) {
-        _activeClickCountInSession.value += 1
-        evaluatePassiveScrolling(now)
+        synchronized(stateLock) {
+            _activeClickCountInSession.value += 1
+            evaluatePassiveScrollingLocked(now)
+        }
+    }
+
+    private fun evaluateInterventionPhaseLocked() {
+        val score = _weightedScrollScore.value
+        val interThreshold = _interventionThreshold.value.toDouble()
+        val preThreshold = _preAlertThreshold.value.toDouble()
+        _interventionPhase.value = when {
+            score >= interThreshold -> InterventionPhase.INTERVENTION
+            score >= preThreshold -> InterventionPhase.PRE_ALERT
+            else -> InterventionPhase.NONE
+        }
     }
 
     /**
      * Calcola se la sessione rientra nel comportamento di doomscrolling passivo:
      * almeno 8 scroll nell'ultimo minuto, pochissime interazioni attive e dwell time medio rapido.
      */
-    private fun evaluatePassiveScrolling(now: Long) {
+    private fun evaluatePassiveScrollingLocked(now: Long) {
         val windowStart = now - PASSIVE_WINDOW_MS
         recentScrollTimestamps.removeAll { it < windowStart }
 
@@ -148,8 +262,8 @@ object ActiveSessionTracker {
         val avgDwell = _averageDwellTimeMs.value
 
         val isPassive = scrollsInWindow >= MIN_SCROLLS_FOR_PASSIVE &&
-                activeClicks <= MAX_ACTIVE_INTERACTIONS_FOR_PASSIVE &&
-                (avgDwell == 0L || avgDwell <= MAX_AVERAGE_DWELL_MS_FOR_PASSIVE)
+            activeClicks <= MAX_ACTIVE_INTERACTIONS_FOR_PASSIVE &&
+            (avgDwell == 0L || avgDwell <= MAX_AVERAGE_DWELL_MS_FOR_PASSIVE)
 
         _isPassiveScrolling.value = isPassive
         if (isPassive) {
@@ -162,43 +276,56 @@ object ActiveSessionTracker {
      */
     fun addCapturedSnippets(snippets: List<String>) {
         if (snippets.isEmpty()) return
-        val current = _lastCapturedSnippets.value
-        val combined = (snippets + current)
-            .distinct()
-            .take(MAX_SNIPPETS_COUNT)
-        _lastCapturedSnippets.value = combined
+        synchronized(stateLock) {
+            val current = _lastCapturedSnippets.value
+            val combined = (snippets + current)
+                .distinct()
+                .take(MAX_SNIPPETS_COUNT)
+            _lastCapturedSnippets.value = combined
+        }
     }
 
     /**
      * Svuota la lista degli snippet memorizzati.
      */
     fun clearSnippets() {
-        _lastCapturedSnippets.value = emptyList()
+        synchronized(stateLock) {
+            _lastCapturedSnippets.value = emptyList()
+        }
     }
 
     /**
-     * Resetta le metriche di interazione.
+     * Resetta tutte le metriche di interazione e lo stato del ciclo pesato.
      */
     fun resetMetrics() {
+        synchronized(stateLock) {
+            resetMetricsLocked()
+        }
+    }
+
+    private fun resetMetricsLocked() {
         _scrollCountInSession.value = 0
         _activeClickCountInSession.value = 0
         _averageDwellTimeMs.value = 0L
         _isPassiveScrolling.value = false
         _hasEverBeenPassiveInSession.value = false
-        _shouldTriggerWellbeingIntervention.value = false
+        _weightedScrollScore.value = 0.0
+        _interventionPhase.value = InterventionPhase.NONE
         recentScrollTimestamps.clear()
         dwellTimesHistory.clear()
     }
 
     /**
      * Chiude la sessione attiva quando l'utente esce dall'app monitorata.
-     * Mantiene in memoria le metriche dell'ultima sessione effettuata (scroll, click, dwell time medio,
-     * stato di doomscrolling e snippet catturati) così che rimangano visibili sulla dashboard
-     * e non si azzerino all'uscita dal social network.
+     * Reimposta [interventionPhase] a [InterventionPhase.NONE] preservando in memoria
+     * `weightedScrollScore` e le metriche grezze dell'ultima sessione per la Dashboard.
      */
     fun endSession() {
-        _activeSessionId.value = null
-        _activePackage.value = null
-        _activeSessionDurationSec.value = 0L
+        synchronized(stateLock) {
+            _activeSessionId.value = null
+            _activePackage.value = null
+            _activeSessionDurationSec.value = 0L
+            _interventionPhase.value = InterventionPhase.NONE
+        }
     }
 }

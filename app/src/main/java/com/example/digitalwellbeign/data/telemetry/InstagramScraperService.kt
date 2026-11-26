@@ -1,42 +1,40 @@
 package com.example.digitalwellbeign.data.telemetry
 
 import android.accessibilityservice.AccessibilityService
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Toast
-import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.digitalwellbeign.MainActivity
-import com.example.digitalwellbeign.R
 import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
+import com.example.digitalwellbeign.data.local.UserInterestEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Servizio di accessibilità per lo scraping dinamico e non intrusivo dei contenuti visualizzati su Instagram.
- * Campiona i testi e gli hashtag dallo schermo in modo throttled ed estrae le metriche di interazione
- * (frequenza di scroll, click, dwell time medio e doomscrolling passivo).
- * Funge inoltre da guardia contro l'apertura non configurata dell'app e attiva le notifiche/toast di intervento.
+ * Servizio di accessibilità per lo scraping dinamico dei contenuti su Instagram,
+ * la guardia di onboarding e la proiezione reattiva dell'overlay a due fasi
+ * (vignettatura progressiva di pre-allerta + modale bloccante di intervento).
  */
 class InstagramScraperService : AccessibilityService() {
 
     companion object {
         const val INSTAGRAM_PACKAGE = "com.instagram.android"
-        const val INTERVENTION_CHANNEL_ID = "digital_wellbeing_intervention_channel"
-        const val INTERVENTION_NOTIFICATION_ID = 3001
 
         private const val MIN_SCROLL_DEBOUNCE_MS = 400L
         private const val SAMPLING_THROTTLE_MS = 2500L
@@ -61,14 +59,8 @@ class InstagramScraperService : AccessibilityService() {
             "invia messaggio", "invia un messaggio", "elimina", "modifica"
         )
 
-        /**
-         * Regex per identificare contatori numerici o metriche pure (es. 1.234, 15k, 4.2M).
-         */
         private val PURE_NUMBER_REGEX = Regex("""^[\d\s.,kKmM]+$""")
 
-        /**
-         * Regex per identificare indicazioni temporali relative (es. 1 h, 2m, 3 giorni fa).
-         */
         private val TIMESTAMP_REGEX = Regex(
             """^(?:\d+\s*(?:s|sec|m|min|h|ore?|d|g|gg|giorn[io]|sett|w|weeks?|mesi|months?|anni|years?|ago|fa)|\d+:\d+(?::\d+)?)$""",
             RegexOption.IGNORE_CASE
@@ -78,37 +70,172 @@ class InstagramScraperService : AccessibilityService() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var lastScrollEventTimestamp: Long = 0L
+    private var overlayController: InstagramOverlayController? = null
+    private var onboardingPrefs: OnboardingPreferences? = null
+
+    private var interestsObserverJob: Job? = null
+    private var stateObserverJob: Job? = null
+
+    private var isScreenOffReceiverRegistered: Boolean = false
+    private var isPackageFilterWide: Boolean = false
+
+    @Volatile
+    private var cachedTopInterest: UserInterestEntity? = null
+
+    @Volatile
+    private var isInstagramWindowFocused: Boolean = false
+
+    private var lastScrollDebounceTimestamp: Long = 0L
+    private var contentVisibleSinceTimestamp: Long = 0L
     private var lastSamplingTimestamp: Long = 0L
     private var lastGuardCheckTimestamp: Long = 0L
     private var hasVerifiedInterests: Boolean = false
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                isInstagramWindowFocused = false
+                contentVisibleSinceTimestamp = 0L
+                reconcileOverlay()
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+
+        val prefs = OnboardingPreferences(applicationContext)
+        onboardingPrefs = prefs
+        ActiveSessionTracker.setThresholds(prefs.preAlertThreshold, prefs.interventionThreshold)
+
+        if (overlayController == null) {
+            overlayController = InstagramOverlayController(this)
+        }
+
+        registerScreenOffReceiver()
+        setPackageFilterWide(false)
+        startStateObservers()
+    }
+
+    private fun registerScreenOffReceiver() {
+        if (isScreenOffReceiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isScreenOffReceiverRegistered = true
+        } catch (_: RuntimeException) {
+            isScreenOffReceiverRegistered = false
+        }
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        if (!isScreenOffReceiverRegistered) return
+        isScreenOffReceiverRegistered = false
+        try {
+            unregisterReceiver(screenOffReceiver)
+        } catch (_: IllegalArgumentException) {
+            // Receiver già deregistrato
+        }
+    }
+
+    private fun startStateObservers() {
+        interestsObserverJob?.cancel()
+        interestsObserverJob = serviceScope.launch {
+            try {
+                AppDatabase.getDatabase(applicationContext)
+                    .wellbeingDao()
+                    .getAllInterests()
+                    .collect { list ->
+                        cachedTopInterest = list.firstOrNull()
+                        if (list.isNotEmpty()) {
+                            hasVerifiedInterests = true
+                        }
+                    }
+            } catch (_: Exception) {
+                // Ignora errori di lettura DB durante il teardown
+            }
+        }
+
+        stateObserverJob?.cancel()
+        stateObserverJob = serviceScope.launch {
+            combine(
+                ActiveSessionTracker.isServiceRunning,
+                ActiveSessionTracker.interventionPhase,
+                ActiveSessionTracker.weightedScrollScore,
+                ActiveSessionTracker.preAlertThreshold,
+                ActiveSessionTracker.interventionThreshold
+            ) { running, phase, score, pre, inter ->
+                OverlaySnapshot(running, phase, score, pre, inter)
+            }.collect {
+                reconcileOverlay()
+            }
+        }
+    }
+
+    private data class OverlaySnapshot(
+        val isServiceRunning: Boolean,
+        val phase: InterventionPhase,
+        val score: Double,
+        val preAlert: Int,
+        val intervention: Int
+    )
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
-        // 1. Filtro package Instagram
         val eventPkg = event.packageName?.toString() ?: return
-        if (eventPkg != INSTAGRAM_PACKAGE) return
-
         val now = System.currentTimeMillis()
 
-        // 2. Guardia su apertura diretta di Instagram:
-        // Se com.instagram.android è andato in primo piano, verifichiamo in modo asincrono e leggero
-        // se il database Room (WellbeingDao) contiene interessi (> 0).
-        // Se il DB è vuoto, reindirizziamo subito l'utente su MainActivity per completare il setup.
+        // 1. Gestione cambio finestra: ignora solo il nostro overlay non-Activity,
+        //    altrimenti aggiorna focus Instagram e riconcilia subito l'overlay.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (eventPkg == packageName && event.className?.toString() != MainActivity::class.java.name) {
+                return
+            }
+
+            val focusedOnInstagram = eventPkg == INSTAGRAM_PACKAGE && !isKeyguardLocked()
+            isInstagramWindowFocused = focusedOnInstagram
+            if (focusedOnInstagram) {
+                if (contentVisibleSinceTimestamp == 0L) {
+                    contentVisibleSinceTimestamp = now
+                }
+            } else {
+                contentVisibleSinceTimestamp = 0L
+            }
+            reconcileOverlay()
+        }
+
+        // 2. Filtro incondizionato: nessun evento non-Instagram deve raggiungere guardia o scraper
+        if (eventPkg != INSTAGRAM_PACKAGE) return
+
+        // 3. Guardia su apertura diretta di Instagram
         checkDirectInstagramAccessGuard(now)
 
-        // 3. Opera in sinergia: se il monitoraggio non è attivo, risparmia CPU e batteria
+        // 4. Opera in sinergia con UsageMonitorService
         if (!ActiveSessionTracker.isServiceRunning.value) return
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                // Debounce minimo di 400ms per non contare micro-scroll dello stesso swipe
-                if (now - lastScrollEventTimestamp >= MIN_SCROLL_DEBOUNCE_MS) {
-                    val dwellMs = if (lastScrollEventTimestamp > 0L) now - lastScrollEventTimestamp else 0L
-                    lastScrollEventTimestamp = now
-                    ActiveSessionTracker.recordScroll(now, dwellMs)
-                    checkAndHandleInterventionTrigger()
+                if (now - lastScrollDebounceTimestamp >= MIN_SCROLL_DEBOUNCE_MS) {
+                    ActiveSessionTracker.primeInstagramSessionIfNeeded()
+                    val dwellMs = if (contentVisibleSinceTimestamp > 0L) {
+                        (now - contentVisibleSinceTimestamp).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    lastScrollDebounceTimestamp = now
+                    contentVisibleSinceTimestamp = now
+
+                    if (!isInstagramWindowFocused && !isKeyguardLocked()) {
+                        isInstagramWindowFocused = true
+                    }
+
+                    ActiveSessionTracker.recordScroll(now, dwellMs, INSTAGRAM_PACKAGE)
+                    reconcileOverlay()
                 }
                 triggerThrottledSampling(now)
             }
@@ -126,11 +253,105 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     /**
+     * Proietta lo stato corrente `(focus && schermo attivo && servizio attivo, fase, punteggio, soglie)`
+     * sul [InstagramOverlayController] e aggiorna dinamicamente lo scope `packageNames` del servizio.
+     */
+    private fun reconcileOverlay() {
+        mainHandler.post {
+            val controller = overlayController ?: return@post
+            val canShowOverlay = isInstagramWindowFocused &&
+                isScreenInteractive() &&
+                !isKeyguardLocked() &&
+                ActiveSessionTracker.isServiceRunning.value
+
+            if (!canShowOverlay) {
+                controller.dismissAll()
+                setPackageFilterWide(false)
+                return@post
+            }
+
+            val phase = ActiveSessionTracker.interventionPhase.value
+            val score = ActiveSessionTracker.weightedScrollScore.value
+            val pre = ActiveSessionTracker.preAlertThreshold.value
+            val inter = ActiveSessionTracker.interventionThreshold.value
+
+            when (phase) {
+                InterventionPhase.NONE -> {
+                    controller.dismissAll()
+                    setPackageFilterWide(false)
+                }
+
+                InterventionPhase.PRE_ALERT -> {
+                    val span = (inter - pre).coerceAtLeast(1).toDouble()
+                    val progress = ((score - pre) / span).toFloat().coerceIn(0f, 1f)
+                    controller.showOrUpdatePreAlert(progress)
+                    setPackageFilterWide(controller.isOverlayAttached)
+                }
+
+                InterventionPhase.INTERVENTION -> {
+                    controller.showIntervention(
+                        topInterest = cachedTopInterest,
+                        continueScrolls = inter,
+                        onExitInstagram = { handleExitInstagramAction() },
+                        onContinue = { handleContinueAction() }
+                    )
+                    setPackageFilterWide(controller.isOverlayAttached)
+                }
+            }
+        }
+    }
+
+    private fun handleExitInstagramAction() {
+        isInstagramWindowFocused = false
+        contentVisibleSinceTimestamp = 0L
+        ActiveSessionTracker.resetInterventionCycle()
+        overlayController?.dismissAll()
+        setPackageFilterWide(false)
+        performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    private fun handleContinueAction() {
+        contentVisibleSinceTimestamp = System.currentTimeMillis()
+        ActiveSessionTracker.resetInterventionCycle()
+        overlayController?.dismissAll()
+        setPackageFilterWide(false)
+    }
+
+    /**
+     * Allarga dinamicamente `serviceInfo.packageNames = null` solo mentre un overlay è agganciato
+     * per rilevare immediatamente il cambio app; ripristina `com.instagram.android` al distacco
+     * evitando IPC cross-app quando il servizio è inattivo.
+     */
+    private fun setPackageFilterWide(wide: Boolean) {
+        if (isPackageFilterWide == wide) return
+        val info = try {
+            serviceInfo
+        } catch (_: RuntimeException) {
+            null
+        } ?: return
+
+        info.packageNames = if (wide) null else arrayOf(INSTAGRAM_PACKAGE)
+        try {
+            serviceInfo = info
+            isPackageFilterWide = wide
+        } catch (_: RuntimeException) {
+            // Ignora errori durante unbind del servizio
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return powerManager?.isInteractive ?: true
+    }
+
+    private fun isKeyguardLocked(): Boolean {
+        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return keyguardManager?.isKeyguardLocked ?: false
+    }
+
+    /**
      * Guardia per verificare se Instagram è stato aperto direttamente bypassando il nostro launcher.
-     * Se il database Room è vuoto (0 interessi) e lo stato è NOT_REQUESTED, reindirizza l'utente a MainActivity
-     * per obbligarlo a richiedere i dati o caricare il file .zip.
-     * Se invece lo stato è WAITING_EMAIL (Grace Period), non rimanda forzatamente l'utente alla schermata di blocco,
-     * consentendogli di utilizzare Instagram mentre attende l'email da Meta.
+     * Se il database Room è vuoto (0 interessi) e lo stato è NOT_REQUESTED, reindirizza a MainActivity.
      */
     private fun checkDirectInstagramAccessGuard(now: Long) {
         if (hasVerifiedInterests) return
@@ -144,8 +365,7 @@ class InstagramScraperService : AccessibilityService() {
                 if (count > 0) {
                     hasVerifiedInterests = true
                 } else {
-                    val prefs = OnboardingPreferences(applicationContext)
-                    // Lascia il blocco attivo solo quando lo stato è NOT_REQUESTED
+                    val prefs = onboardingPrefs ?: OnboardingPreferences(applicationContext)
                     if (prefs.exportRequestStatus == ExportRequestStatus.NOT_REQUESTED) {
                         val guardIntent = Intent(applicationContext, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -160,73 +380,6 @@ class InstagramScraperService : AccessibilityService() {
         }
     }
 
-    /**
-     * Verifica se è scattato il trigger di intervento Digital Wellbeing al superamento della soglia di scroll.
-     * Mostra un Toast e una notifica ad alta priorità, consumando il trigger.
-     */
-    private fun checkAndHandleInterventionTrigger() {
-        if (ActiveSessionTracker.shouldTriggerWellbeingIntervention.value) {
-            val threshold = ActiveSessionTracker.scrollThresholdForIntervention.value
-            ActiveSessionTracker.consumeInterventionTrigger()
-
-            val alertMessage = "Soglia di $threshold scroll raggiunta! [Qui scatterà il servizio di Digital Wellbeing]"
-
-            // 1. Mostra Toast immediato sopra lo schermo di Instagram
-            mainHandler.post {
-                Toast.makeText(applicationContext, alertMessage, Toast.LENGTH_LONG).show()
-            }
-
-            // 2. Mostra notifica Heads-Up ad alta priorità
-            showInterventionNotification(alertMessage)
-        }
-    }
-
-    /**
-     * Visualizza una notifica ad alta priorità per avvisare l'utente del superamento della soglia.
-     */
-    private fun showInterventionNotification(message: String) {
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                INTERVENTION_CHANNEL_ID,
-                "Interventi Digital Wellbeing",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Notifiche di avviso al superamento della soglia di scroll su Instagram"
-                enableVibration(true)
-            }
-            notificationManager.createNotificationChannel(channel)
-        }
-
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("OPEN_DASHBOARD_DIRECTLY", true)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            1001,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val notification = NotificationCompat.Builder(this, INTERVENTION_CHANNEL_ID)
-            .setContentTitle("Digital Wellbeing Research")
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        notificationManager.notify(INTERVENTION_NOTIFICATION_ID, notification)
-    }
-
-    /**
-     * Esegue il campionamento della schermata al massimo una volta ogni 2500ms.
-     */
     private fun triggerThrottledSampling(now: Long) {
         if (now - lastSamplingTimestamp >= SAMPLING_THROTTLE_MS) {
             lastSamplingTimestamp = now
@@ -234,10 +387,6 @@ class InstagramScraperService : AccessibilityService() {
         }
     }
 
-    /**
-     * Esplora l'albero delle viste [rootInActiveWindow] fino a profondità 12,
-     * estraendo testi, didascalie o hashtag significativi.
-     */
     private fun sampleScreenContent() {
         val rootNode = try {
             rootInActiveWindow
@@ -249,7 +398,7 @@ class InstagramScraperService : AccessibilityService() {
         try {
             traverseNode(rootNode, 0, snippets)
         } catch (_: Exception) {
-            // Ignora eventuali eccezioni durante l'esplorazione concorrente dell'albero di viste
+            // Ignora eccezioni concorrenti durante l'esplorazione dell'albero di viste
         }
 
         if (snippets.isNotEmpty()) {
@@ -257,9 +406,6 @@ class InstagramScraperService : AccessibilityService() {
         }
     }
 
-    /**
-     * Visita ricorsiva dell'albero delle viste con limite di profondità.
-     */
     private fun traverseNode(node: AccessibilityNodeInfo?, depth: Int, collector: MutableList<String>) {
         if (node == null || depth > MAX_DEPTH || collector.size >= 12) return
 
@@ -286,21 +432,14 @@ class InstagramScraperService : AccessibilityService() {
         }
     }
 
-    /**
-     * Filtra etichette di navigazione, pulsanti generici, numeri e timestamp,
-     * trattenendo solo testi e hashtag con potenziale valore semantico.
-     */
     private fun isValidSnippet(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.length < 3 || trimmed.length > 200) return false
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) return false
-
-        // Deve contenere almeno una lettera o un hashtag/mention
         if (!trimmed.any { it.isLetter() || it == '#' || it == '@' }) return false
 
         val lower = trimmed.lowercase(Locale.ROOT)
         if (lower in STANDARD_UI_LABELS) return false
-
         if (PURE_NUMBER_REGEX.matches(trimmed)) return false
         if (TIMESTAMP_REGEX.matches(trimmed)) return false
 
@@ -308,12 +447,25 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Callback obbligatorio per AccessibilityService
+        // Callback obbligatorio per AccessibilityService; non rimuove gli overlay visivi
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        isInstagramWindowFocused = false
+        contentVisibleSinceTimestamp = 0L
+        overlayController?.dismissAll()
+        setPackageFilterWide(false)
+        unregisterScreenOffReceiver()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        isInstagramWindowFocused = false
+        contentVisibleSinceTimestamp = 0L
+        overlayController?.dismissAll()
+        setPackageFilterWide(false)
+        unregisterScreenOffReceiver()
         serviceScope.cancel()
         super.onDestroy()
     }
 }
-

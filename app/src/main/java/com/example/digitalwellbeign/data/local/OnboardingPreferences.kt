@@ -65,6 +65,41 @@ class OnboardingPreferences(
             prefs.edit().putString(KEY_DOWNLOAD_TREE_URI, value).apply()
         }
 
+    val preAlertThreshold: Int
+        get() = readNormalizedThresholds().first
+
+    val interventionThreshold: Int
+        get() = readNormalizedThresholds().second
+
+    /**
+     * Salva in modo persistente le soglie di pre-allerta e intervento in una singola
+     * chiamata a [SharedPreferences.Editor.apply], applicando il clamping 1..49 / 2..50
+     * e l'invariante `preAlert < intervention`.
+     */
+    fun setThresholds(preAlert: Int, intervention: Int) {
+        val (normalizedPre, normalizedInter) = normalizeThresholds(preAlert, intervention)
+        prefs.edit()
+            .putInt(KEY_PRE_ALERT_THRESHOLD, normalizedPre)
+            .putInt(KEY_INTERVENTION_THRESHOLD, normalizedInter)
+            .apply()
+    }
+
+    private fun readNormalizedThresholds(): Pair<Int, Int> {
+        val rawPre = prefs.getInt(KEY_PRE_ALERT_THRESHOLD, DEFAULT_PRE_ALERT_THRESHOLD)
+        val rawInter = prefs.getInt(KEY_INTERVENTION_THRESHOLD, DEFAULT_INTERVENTION_THRESHOLD)
+        return normalizeThresholds(rawPre, rawInter)
+    }
+
+    private fun normalizeThresholds(preAlert: Int, intervention: Int): Pair<Int, Int> {
+        var pre = preAlert.coerceIn(MIN_PRE_ALERT, MAX_PRE_ALERT)
+        var inter = intervention.coerceIn(MIN_INTERVENTION, MAX_INTERVENTION)
+        if (pre >= inter) {
+            inter = (pre + 1).coerceAtMost(MAX_INTERVENTION)
+            pre = (inter - 1).coerceAtLeast(MIN_PRE_ALERT)
+        }
+        return pre to inter
+    }
+
     /**
      * Imposta la richiesta come avviata, registrando il timestamp e portando lo stato a WAITING_EMAIL.
      */
@@ -115,5 +150,14 @@ class OnboardingPreferences(
         private const val KEY_EXPORT_STATUS = "export_request_status"
         private const val KEY_REQUEST_TIMESTAMP = "export_request_timestamp"
         private const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
+        private const val KEY_PRE_ALERT_THRESHOLD = "pre_alert_threshold"
+        private const val KEY_INTERVENTION_THRESHOLD = "intervention_threshold"
+
+        const val DEFAULT_PRE_ALERT_THRESHOLD = 12
+        const val DEFAULT_INTERVENTION_THRESHOLD = 20
+        const val MIN_PRE_ALERT = 1
+        const val MAX_PRE_ALERT = 49
+        const val MIN_INTERVENTION = 2
+        const val MAX_INTERVENTION = 50
     }
 }

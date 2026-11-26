@@ -34,13 +34,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,11 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
+import com.example.digitalwellbeign.data.telemetry.InterventionPhase
 import com.example.digitalwellbeign.ui.viewmodel.ImportUiState
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,8 +86,10 @@ fun DashboardScreen(
     val activeClickCountInSession by viewModel.activeClickCountInSession.collectAsStateWithLifecycle()
     val averageDwellTimeMs by viewModel.averageDwellTimeMs.collectAsStateWithLifecycle()
     val isPassiveScrolling by viewModel.isPassiveScrolling.collectAsStateWithLifecycle()
-    val scrollThresholdForIntervention by viewModel.scrollThresholdForIntervention.collectAsStateWithLifecycle()
-    val shouldTriggerWellbeingIntervention by viewModel.shouldTriggerWellbeingIntervention.collectAsStateWithLifecycle()
+    val weightedScrollScore by viewModel.weightedScrollScore.collectAsStateWithLifecycle()
+    val preAlertThreshold by viewModel.preAlertThreshold.collectAsStateWithLifecycle()
+    val interventionThreshold by viewModel.interventionThreshold.collectAsStateWithLifecycle()
+    val interventionPhase by viewModel.interventionPhase.collectAsStateWithLifecycle()
     val lastCapturedSnippets by viewModel.lastCapturedSnippets.collectAsStateWithLifecycle()
     val forceDashboardMode by viewModel.forceDashboardMode.collectAsStateWithLifecycle()
 
@@ -865,87 +872,110 @@ fun DashboardScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Slider / Selettore Soglia Scroll per Intervento
-                        Text(
-                            text = "Soglia Scroll per Intervento: $scrollThresholdForIntervention scroll",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                        Row(
+                        // Punteggio pesato live e badge fase di intervento
+                        val phaseLabel = when (interventionPhase) {
+                            InterventionPhase.NONE -> "Normale"
+                            InterventionPhase.PRE_ALERT -> "Pre-allerta"
+                            InterventionPhase.INTERVENTION -> "Intervento"
+                        }
+                        val phaseContainerColor = when (interventionPhase) {
+                            InterventionPhase.NONE -> Color(0xFFE8F5E9)
+                            InterventionPhase.PRE_ALERT -> Color(0xFFFFF8E1)
+                            InterventionPhase.INTERVENTION -> Color(0xFFFFEBEE)
+                        }
+                        val phaseBorderColor = when (interventionPhase) {
+                            InterventionPhase.NONE -> Color(0xFF81C784)
+                            InterventionPhase.PRE_ALERT -> Color(0xFFFFB300)
+                            InterventionPhase.INTERVENTION -> Color(0xFFE57373)
+                        }
+                        val phaseContentColor = when (interventionPhase) {
+                            InterventionPhase.NONE -> Color(0xFF2E7D32)
+                            InterventionPhase.PRE_ALERT -> Color(0xFFE65100)
+                            InterventionPhase.INTERVENTION -> Color(0xFFC62828)
+                        }
+
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            shape = RoundedCornerShape(10.dp),
+                            color = phaseContainerColor,
+                            border = BorderStroke(1.dp, phaseBorderColor)
                         ) {
-                            Button(
-                                onClick = {
-                                    if (scrollThresholdForIntervention > 5) {
-                                        viewModel.setScrollThreshold(scrollThresholdForIntervention - 5)
-                                    }
-                                },
-                                modifier = Modifier.size(36.dp),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("-5", style = MaterialTheme.typography.labelSmall)
-                            }
-                            Slider(
-                                value = scrollThresholdForIntervention.toFloat(),
-                                onValueChange = { viewModel.setScrollThreshold(it.toInt()) },
-                                valueRange = 5f..50f,
-                                steps = 8,
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                            )
-                            Button(
-                                onClick = {
-                                    if (scrollThresholdForIntervention < 50) {
-                                        viewModel.setScrollThreshold(scrollThresholdForIntervention + 5)
-                                    }
-                                },
-                                modifier = Modifier.size(36.dp),
-                                contentPadding = PaddingValues(0.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("+5", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = "Score pesato: ${String.format(Locale.US, "%.1f", weightedScrollScore)} / $interventionThreshold",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = phaseContentColor
+                                )
+                                Text(
+                                    text = phaseLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = phaseContentColor
+                                )
                             }
                         }
 
-                        // Trigger Intervento
-                        if (shouldTriggerWellbeingIntervention) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFFFFF3E0),
-                                border = BorderStroke(1.5.dp, Color(0xFFE65100))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "🚨 TRIGGER INTERVENTO ATTIVO",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFE65100),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        onClick = { viewModel.consumeInterventionTrigger() },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFFE65100),
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier.height(32.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("Resetta", style = MaterialTheme.typography.labelSmall)
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Selettore doppia soglia (Pre-allerta / Intervento) con RangeSlider 1..50
+                        var sliderRange by remember(preAlertThreshold, interventionThreshold) {
+                            mutableStateOf(preAlertThreshold.toFloat()..interventionThreshold.toFloat())
+                        }
+                        val displayedPreAlert = sliderRange.start.roundToInt()
+                        val displayedIntervention = sliderRange.endInclusive.roundToInt()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Pre-allerta: $displayedPreAlert",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "Intervento: $displayedIntervention",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        RangeSlider(
+                            value = sliderRange,
+                            onValueChange = { proposed ->
+                                val currentPre = sliderRange.start.roundToInt()
+                                val currentInt = sliderRange.endInclusive.roundToInt()
+                                var newPre = proposed.start.roundToInt().coerceIn(1, 49)
+                                var newInt = proposed.endInclusive.roundToInt().coerceIn(2, 50)
+                                if (newPre >= newInt) {
+                                    if (newPre != currentPre) {
+                                        newPre = (currentInt - 1).coerceAtLeast(1)
+                                        newInt = currentInt
+                                    } else {
+                                        newInt = (currentPre + 1).coerceAtMost(50)
+                                        newPre = currentPre
                                     }
                                 }
-                            }
-                        }
+                                sliderRange = newPre.toFloat()..newInt.toFloat()
+                            },
+                            onValueChangeFinished = {
+                                viewModel.setThresholds(
+                                    sliderRange.start.roundToInt(),
+                                    sliderRange.endInclusive.roundToInt()
+                                )
+                            },
+                            valueRange = 1f..50f,
+                            steps = 0,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         Spacer(modifier = Modifier.height(14.dp))
 

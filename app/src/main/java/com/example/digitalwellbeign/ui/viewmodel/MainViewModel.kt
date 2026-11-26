@@ -13,6 +13,7 @@ import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.parser.ZipAutoDetector
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.ActiveSessionTracker
+import com.example.digitalwellbeign.data.telemetry.InterventionPhase
 import com.example.digitalwellbeign.data.telemetry.UsageMonitorService
 import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
 import com.example.digitalwellbeign.data.telemetry.ZipReminderWorker
@@ -151,16 +152,15 @@ class MainViewModel(
     val activeClickCountInSession: StateFlow<Int> = ActiveSessionTracker.activeClickCountInSession
     val averageDwellTimeMs: StateFlow<Long> = ActiveSessionTracker.averageDwellTimeMs
     val isPassiveScrolling: StateFlow<Boolean> = ActiveSessionTracker.isPassiveScrolling
-    val scrollThresholdForIntervention: StateFlow<Int> = ActiveSessionTracker.scrollThresholdForIntervention
-    val shouldTriggerWellbeingIntervention: StateFlow<Boolean> = ActiveSessionTracker.shouldTriggerWellbeingIntervention
+    val weightedScrollScore: StateFlow<Double> = ActiveSessionTracker.weightedScrollScore
+    val preAlertThreshold: StateFlow<Int> = ActiveSessionTracker.preAlertThreshold
+    val interventionThreshold: StateFlow<Int> = ActiveSessionTracker.interventionThreshold
+    val interventionPhase: StateFlow<InterventionPhase> = ActiveSessionTracker.interventionPhase
     val lastCapturedSnippets: StateFlow<List<String>> = ActiveSessionTracker.lastCapturedSnippets
 
-    fun setScrollThreshold(count: Int) {
-        ActiveSessionTracker.setScrollThreshold(count)
-    }
-
-    fun consumeInterventionTrigger() {
-        ActiveSessionTracker.consumeInterventionTrigger()
+    fun setThresholds(preAlert: Int, intervention: Int) {
+        onboardingPrefs?.setThresholds(preAlert, intervention)
+        ActiveSessionTracker.setThresholds(preAlert, intervention)
     }
 
     fun launchInstagram(): Boolean {
@@ -182,6 +182,9 @@ class MainViewModel(
         )
 
     init {
+        onboardingPrefs?.let { prefs ->
+            ActiveSessionTracker.setThresholds(prefs.preAlertThreshold, prefs.interventionThreshold)
+        }
         refreshPermissions()
         syncStateWithDatabase()
     }
