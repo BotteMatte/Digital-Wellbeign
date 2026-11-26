@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +62,7 @@ import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,6 +73,8 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val interests by viewModel.interests.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
 
@@ -78,7 +83,6 @@ fun DashboardScreen(
     val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
     val activePackage by viewModel.activePackage.collectAsStateWithLifecycle()
     val activeSessionDurationSec by viewModel.activeSessionDurationSec.collectAsStateWithLifecycle()
-    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
 
     // Stato Scraper Dinamico, Soglie e Intervento (Fase 4 & Gatekeeper)
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
@@ -90,7 +94,6 @@ fun DashboardScreen(
     val preAlertThreshold by viewModel.preAlertThreshold.collectAsStateWithLifecycle()
     val interventionThreshold by viewModel.interventionThreshold.collectAsStateWithLifecycle()
     val interventionPhase by viewModel.interventionPhase.collectAsStateWithLifecycle()
-    val lastCapturedSnippets by viewModel.lastCapturedSnippets.collectAsStateWithLifecycle()
     val forceDashboardMode by viewModel.forceDashboardMode.collectAsStateWithLifecycle()
 
     // Launcher per impostazioni Servizi di Accessibilità
@@ -131,7 +134,13 @@ fun DashboardScreen(
                         text = "Digital Wellbeing Research",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.offset(y = (-6).dp)
+                        modifier = Modifier
+                            .offset(y = (-6).dp)
+                            .clickable {
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(0)
+                                }
+                            }
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -142,6 +151,7 @@ fun DashboardScreen(
         modifier = modifier
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -265,7 +275,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Archivio Locale Interessi (GDPR)",
+                            text = "Archivio Locale Interessi",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -479,7 +489,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Telemetria Utilizzo (UsageStats)",
+                            text = "Telemetria Utilizzo",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -628,68 +638,6 @@ fun DashboardScreen(
                                     }
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Sezione Storico Sessioni Salvate in Room
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Storico Sessioni (${sessions.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Button(
-                                    onClick = { viewModel.clearSessions() },
-                                    enabled = sessions.isNotEmpty(),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                    ),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(
-                                        text = "Svuota Storico",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (sessions.isNotEmpty()) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            if (sessions.isEmpty()) {
-                                Text(
-                                    text = "Nessuna sessione registrata. Apri Instagram o Chrome a schermo attivo per avviare il tracciamento.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
-                                    modifier = Modifier.padding(vertical = 4.dp)
-                                )
-                            } else {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    sessions.take(10).forEach { session ->
-                                        SessionRowItem(session = session)
-                                    }
-                                    if (sessions.size > 10) {
-                                        Text(
-                                            text = "+ altre ${sessions.size - 10} sessioni memorizzate",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
-                                            modifier = Modifier.padding(top = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -708,7 +656,7 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "Scraper Dinamico (AccessibilityService)",
+                            text = "Scraper Dinamico",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -976,46 +924,6 @@ fun DashboardScreen(
                             steps = 0,
                             modifier = Modifier.fillMaxWidth()
                         )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Ultimi Snippet Catturati dallo schermo
-                        Text(
-                            text = "Ultimi Snippet Catturati da Instagram (${lastCapturedSnippets.size}):",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        if (lastCapturedSnippets.isEmpty()) {
-                            Text(
-                                text = "Nessun testo campionato. Scorri post o Reels su Instagram per visualizzare i topic estratti.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
-                            )
-                        } else {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                lastCapturedSnippets.forEach { snippet ->
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = snippet,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
