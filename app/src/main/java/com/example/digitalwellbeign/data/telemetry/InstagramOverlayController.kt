@@ -36,7 +36,9 @@ class InstagramOverlayController(
 ) {
 
     companion object {
-        private const val BLUR_BEHIND_RADIUS_PX = 60
+        private const val PRE_ALERT_MIN_BLUR_RADIUS_PX = 20
+        private const val PRE_ALERT_MAX_BLUR_RADIUS_PX = 45
+        private const val BLUR_BEHIND_RADIUS_PX = 80
         private const val BLUR_TINT_COLOR = 0x80000000.toInt()
         private const val FALLBACK_SCRIM_COLOR = 0xD9000000.toInt()
         private const val CARD_BG_COLOR = 0xFF1E1E24.toInt()
@@ -52,26 +54,49 @@ class InstagramOverlayController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var preAlertView: EdgeVignetteView? = null
+    private var preAlertParams: WindowManager.LayoutParams? = null
+    private var lastPreAlertBlurRadius: Int = -1
     private var interventionView: View? = null
 
     val isOverlayAttached: Boolean
         get() = preAlertView != null || interventionView != null
 
     /**
-     * Mostra o aggiorna la vignettatura di Fase 1 (Pre-allerta), rimuovendo eventuali modali di Fase 2.
+     * Mostra o aggiorna la vignettatura + blur progressivo di Fase 1 (Pre-allerta),
+     * rimuovendo eventuali modali di Fase 2.
      */
     fun showOrUpdatePreAlert(progress: Float) {
         runOnMainThread {
             detachInterventionLocked()
 
+            val clampedProgress = progress.coerceIn(0f, 1f)
+            val useNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                windowManager.isCrossWindowBlurEnabled
+            val targetBlurRadius = (
+                PRE_ALERT_MIN_BLUR_RADIUS_PX +
+                    (PRE_ALERT_MAX_BLUR_RADIUS_PX - PRE_ALERT_MIN_BLUR_RADIUS_PX) * clampedProgress
+                ).toInt()
+
             val existing = preAlertView
-            if (existing != null) {
-                existing.updateProgress(progress)
+            val existingParams = preAlertParams
+            if (existing != null && existingParams != null) {
+                existing.updateProgress(clampedProgress)
+                if (useNativeBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    kotlin.math.abs(targetBlurRadius - lastPreAlertBlurRadius) >= 2
+                ) {
+                    existingParams.blurBehindRadius = targetBlurRadius
+                    try {
+                        windowManager.updateViewLayout(existing, existingParams)
+                        lastPreAlertBlurRadius = targetBlurRadius
+                    } catch (_: RuntimeException) {
+                        // Ignora errori di layout update se la view si sta scollegando
+                    }
+                }
                 return@runOnMainThread
             }
 
             val vignette = EdgeVignetteView(service).apply {
-                updateProgress(progress)
+                updateProgress(clampedProgress)
             }
 
             val params = WindowManager.LayoutParams(
@@ -86,13 +111,22 @@ class InstagramOverlayController(
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 applyCutoutMode(this)
+                if (useNativeBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    @Suppress("DEPRECATION")
+                    flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    blurBehindRadius = targetBlurRadius
+                }
             }
 
             try {
                 windowManager.addView(vignette, params)
                 preAlertView = vignette
+                preAlertParams = params
+                lastPreAlertBlurRadius = if (useNativeBlur) targetBlurRadius else -1
             } catch (_: RuntimeException) {
                 preAlertView = null
+                preAlertParams = null
+                lastPreAlertBlurRadius = -1
             }
         }
     }
@@ -162,6 +196,8 @@ class InstagramOverlayController(
     private fun detachPreAlertLocked() {
         val view = preAlertView ?: return
         preAlertView = null
+        preAlertParams = null
+        lastPreAlertBlurRadius = -1
         try {
             windowManager.removeViewImmediate(view)
         } catch (_: IllegalArgumentException) {
