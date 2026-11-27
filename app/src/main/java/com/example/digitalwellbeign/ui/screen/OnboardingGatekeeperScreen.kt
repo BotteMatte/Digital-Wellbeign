@@ -205,6 +205,7 @@ fun OnboardingGatekeeperScreen(
                                     )
                                 )
                             },
+                            enabled = importState !is ImportUiState.Loading,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Aggiorna .ZIP", style = MaterialTheme.typography.labelMedium)
@@ -237,9 +238,9 @@ fun OnboardingGatekeeperScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "1. Seleziona \"Alcune informazioni\" (deseleziona Foto/Video e Messaggi per riceverlo più velocemente).\n" +
-                                            "2. Formato: JSON.\n" +
-                                            "3. Qualità: Inferiore.",
+                                    text = "1. Seleziona \"Alcune informazioni\" (escludi Foto/Video e Messaggi per restare sotto 100 MB).\n" +
+                                            "2. Intervallo di date: Ultimo anno (massimo 1 anno).\n" +
+                                            "3. Formato: JSON (solo dati, senza media).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -287,6 +288,7 @@ fun OnboardingGatekeeperScreen(
                                         )
                                     )
                                 },
+                                enabled = importState !is ImportUiState.Loading,
                                 modifier = Modifier.weight(1.2f)
                             ) {
                                 Text("Ho già lo ZIP", style = MaterialTheme.typography.labelMedium)
@@ -390,6 +392,7 @@ fun OnboardingGatekeeperScreen(
                                     viewModel.scanAndAutoImportZip(context)
                                 }
                             },
+                            enabled = importState !is ImportUiState.Loading,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -416,6 +419,7 @@ fun OnboardingGatekeeperScreen(
                                         )
                                     )
                                 },
+                                enabled = importState !is ImportUiState.Loading,
                                 modifier = Modifier.weight(1.3f)
                             ) {
                                 Text("Seleziona ZIP manualmente", style = MaterialTheme.typography.labelSmall)

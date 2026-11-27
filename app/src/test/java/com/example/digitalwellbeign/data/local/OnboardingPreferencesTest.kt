@@ -192,4 +192,20 @@ class OnboardingPreferencesTest {
         assertEquals(49, onboardingPrefs.preAlertThreshold)
         assertEquals(50, onboardingPrefs.interventionThreshold)
     }
+
+    @Test
+    fun testLastRejectedAutoScanSignature_persistenceAndClearing() {
+        assertNull(onboardingPrefs.lastRejectedAutoScanSignature)
+
+        val sig = "content://downloads/instagram-1.zip|1700000000|120000000"
+        onboardingPrefs.lastRejectedAutoScanSignature = sig
+        assertEquals(sig, onboardingPrefs.lastRejectedAutoScanSignature)
+
+        onboardingPrefs.markCompleted()
+        assertNull(onboardingPrefs.lastRejectedAutoScanSignature)
+
+        onboardingPrefs.lastRejectedAutoScanSignature = sig
+        onboardingPrefs.resetStatus()
+        assertNull(onboardingPrefs.lastRejectedAutoScanSignature)
+    }
 }

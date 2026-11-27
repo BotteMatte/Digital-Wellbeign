@@ -73,7 +73,7 @@ class UsageMonitorService : Service() {
         super.onCreate()
         usageStatsHelper = UsageStatsHelper(applicationContext)
         val database = AppDatabase.getDatabase(applicationContext)
-        val parser = GdprZipParser(applicationContext.contentResolver)
+        val parser = GdprZipParser()
         repository = WellbeingRepository(database.wellbeingDao(), parser)
         ActiveSessionTracker.setServiceRunning(true)
     }

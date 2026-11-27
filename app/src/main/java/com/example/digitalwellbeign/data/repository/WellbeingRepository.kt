@@ -1,19 +1,25 @@
 package com.example.digitalwellbeign.data.repository
 
 import android.net.Uri
+import android.util.Log
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.local.WellbeingDao
+import com.example.digitalwellbeign.data.parser.CacheDirZipStager
+import com.example.digitalwellbeign.data.parser.GdprImportResult
 import com.example.digitalwellbeign.data.parser.GdprZipParser
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 
 /**
  * Repository che gestisce l'accesso e l'astrazione dei dati per il WellbeingDao e per il parsing dei file GDPR.
- * Fa da tramite tra le sorgenti dati (database locale Room, parser ZIP) e i ViewModel dell'applicazione.
+ * Fa da tramite tra le sorgenti dati (database locale Room, stager SAF, parser ZIP) e i ViewModel dell'applicazione.
  */
 class WellbeingRepository(
     private val dao: WellbeingDao,
-    private val parser: GdprZipParser
+    private val parser: GdprZipParser,
+    private val stager: CacheDirZipStager? = null
 ) {
 
     /**
@@ -49,18 +55,39 @@ class WellbeingRepository(
     }
 
     /**
-     * Esegue il parsing in streaming e il compattamento cross-categoria dell'archivio ZIP GDPR all'[uri] specificato,
-     * sostituisce eventuali vecchi record frammentati e restituisce il numero di interessi compattati estratti.
+     * Esegue staging sicuro in `cacheDir` (con blocco rigido > 100 MiB), parsing ad accesso casuale via `ZipFile`
+     * e sostituzione atomica in Room degli interessi estratti. Non modifica Room in caso di errore o archivio vuoto.
      */
-    suspend fun importInterestsFromZip(uri: Uri): Int {
-        val extractedInterests = parser.parseInterestsFromZip(uri)
-        if (extractedInterests.isNotEmpty()) {
-            dao.clearAllInterests()
-            dao.insertInterests(extractedInterests)
-        } else {
-            dao.deleteUnwantedInterests()
+    suspend fun importInterestsFromZip(uri: Uri): GdprImportResult {
+        val activeStager = stager
+            ?: return GdprImportResult.ReadError("CacheDirZipStager non configurato")
+
+        val scopeContext = coroutineContext
+        val result = activeStager.stageAndParse(uri) { file, compressedSizeBytes, stageCopyMs ->
+            parser.parseInterestsFromFile(
+                file = file,
+                compressedSizeBytes = compressedSizeBytes,
+                stageCopyMs = stageCopyMs,
+                isCancelled = { !scopeContext.isActive }
+            )
         }
-        return extractedInterests.size
+
+        if (result is GdprImportResult.Success) {
+            val t = result.telemetry
+            runCatching {
+                Log.d(
+                    "GdprImportTelemetry",
+                    "size=${t.compressedSizeBytes}B copy=${t.stageCopyMs}ms lookup=${t.entryLookupMs}ms " +
+                        "parse=${t.parseMs}ms compact=${t.compactorMs}ms total=${t.totalMs}ms " +
+                        "matched=${t.matchedEntries} skipped=${t.skippedEntries} failed=${t.failedEntries} " +
+                        "decompressed=${t.decompressedBytesRead}B interests=${result.interests.size}"
+                )
+            }
+            if (result.interests.isNotEmpty()) {
+                dao.replaceAllInterests(result.interests)
+            }
+        }
+        return result
     }
 
     // --- Session Metrics ---

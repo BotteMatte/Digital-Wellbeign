@@ -1,7 +1,8 @@
 package com.example.digitalwellbeign.data.parser
 
-import android.content.ContentResolver
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,8 +14,7 @@ import java.util.zip.ZipOutputStream
 
 class GdprZipParserTest {
 
-    private val dummyResolver = object : ContentResolver(null) {}
-    private val parser = GdprZipParser(dummyResolver)
+    private val parser = GdprZipParser()
 
     @Test
     fun testFixMetaEncoding_ascii() {
@@ -403,5 +403,92 @@ class GdprZipParserTest {
         assertNull(parser.normalizeTopic("perte", "Interesse (Hashtag)"))
         assertNull(parser.normalizeTopic("#adv", "Interesse (Hashtag)"))
         assertNull(parser.normalizeTopic("#fyp", "Interesse (Hashtag)"))
+    }
+
+    @Test
+    fun testCanonicalEntryRouter_excludesThreadsAndPreservesInstagramFollowingAndShards() {
+        val igFollowing = CanonicalEntryRouter.classify("connections/followers_and_following/following.json")
+        assertNotNull(igFollowing)
+        assertEquals(CanonicalEntryRouter.EntryKind.FOLLOWING, igFollowing!!.kind)
+
+        val wrappedFollowing = CanonicalEntryRouter.classify("instagram-user-2026-10-27/connections/followers_and_following/following.json")
+        assertNotNull(wrappedFollowing)
+        assertEquals(CanonicalEntryRouter.EntryKind.FOLLOWING, wrappedFollowing!!.kind)
+
+        assertNull(CanonicalEntryRouter.classify("your_instagram_activity/threads/following.json"))
+        assertNull(CanonicalEntryRouter.classify("threads/following.json"))
+        assertNull(CanonicalEntryRouter.classify("messages/chats.json"))
+        assertNull(CanonicalEntryRouter.classify("connections/followers_and_following/followers_1.json"))
+
+        val shard2 = CanonicalEntryRouter.classify("your_instagram_activity/likes/liked_posts_2.json")
+        val shard10 = CanonicalEntryRouter.classify("your_instagram_activity/likes/liked_posts_10.json")
+        assertNotNull(shard2)
+        assertNotNull(shard10)
+        assertEquals(CanonicalEntryRouter.EntryKind.LIKED_POSTS, shard2!!.kind)
+        assertEquals(2, shard2.shardIndex)
+        assertEquals(10, shard10!!.shardIndex)
+        assertTrue(shard2.shardIndex < shard10.shardIndex)
+    }
+
+    @Test
+    fun testLegacyLikedPosts_preservesTitleWithMojibakeEmojiAndNestedTimestamp() {
+        val tempZip = File.createTempFile("legacy_liked_", ".zip")
+        try {
+            ZipOutputStream(tempZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("likes/liked_posts.json"))
+                val legacyLiked = """
+                    {
+                        "likes_media_likes": [
+                            {
+                                "title": "bike_creator_one",
+                                "string_list_data": [
+                                    { "href": "https://instagram.com/p/1", "value": "\u00f0\u009f\u0091\u008d", "timestamp": 1710000000 },
+                                    { "value": "#cycling" }
+                                ]
+                            },
+                            {
+                                "title": "bike_creator_two",
+                                "string_list_data": [
+                                    { "href": "https://instagram.com/p/2", "value": "\u00e2\u009d\u00a4\u00ef\u00b8\u008f", "timestamp": 1715000000 },
+                                    { "value": "#cycling" }
+                                ]
+                            }
+                        ]
+                    }
+                """.trimIndent()
+                zos.write(legacyLiked.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            val result = parser.parseInterestsFromFile(tempZip)
+            assertTrue(result is GdprImportResult.Success)
+            val interests = (result as GdprImportResult.Success).interests
+            assertTrue(interests.any { it.topic.equals("Cycling", ignoreCase = true) })
+        } finally {
+            tempZip.delete()
+        }
+    }
+
+    @Test
+    fun testCorruptAndHtmlArchives_returnTypedErrors() {
+        val corruptZip = File.createTempFile("corrupt_", ".zip")
+        val htmlZip = File.createTempFile("html_only_", ".zip")
+        try {
+            corruptZip.writeBytes("not a valid zip file".toByteArray(Charsets.UTF_8))
+            val corruptResult = parser.parseInterestsFromFile(corruptZip)
+            assertTrue(corruptResult is GdprImportResult.CorruptArchive)
+
+            ZipOutputStream(htmlZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("your_instagram_activity/likes/liked_posts.html"))
+                zos.write("<html><body>Liked posts</body></html>".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            val htmlResult = parser.parseInterestsFromFile(htmlZip)
+            assertTrue(htmlResult is GdprImportResult.UnsupportedOrEmptyArchive)
+            assertTrue((htmlResult as GdprImportResult.UnsupportedOrEmptyArchive).hasHtmlEntries)
+        } finally {
+            corruptZip.delete()
+            htmlZip.delete()
+        }
     }
 }

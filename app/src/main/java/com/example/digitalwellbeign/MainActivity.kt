@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
+import com.example.digitalwellbeign.data.parser.CacheDirZipStager
 import com.example.digitalwellbeign.data.parser.GdprZipParser
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
@@ -21,8 +22,13 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
         val database = AppDatabase.getDatabase(applicationContext)
-        val parser = GdprZipParser(applicationContext.contentResolver)
-        val repository = WellbeingRepository(database.wellbeingDao(), parser)
+        val parser = GdprZipParser()
+        val stager = CacheDirZipStager(
+            contentResolver = applicationContext.contentResolver,
+            cacheDir = applicationContext.cacheDir,
+            packageName = applicationContext.packageName
+        )
+        val repository = WellbeingRepository(database.wellbeingDao(), parser, stager)
         val usageStatsHelper = UsageStatsHelper(applicationContext)
         val onboardingPrefs = OnboardingPreferences(applicationContext)
         MainViewModel.Factory(
@@ -35,7 +41,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIntent(intent)
+        if (savedInstanceState == null) {
+            handleIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             DigitalWellbeignTheme {

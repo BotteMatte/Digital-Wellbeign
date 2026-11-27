@@ -10,6 +10,7 @@ import com.example.digitalwellbeign.data.local.ExportRequestStatus
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
+import com.example.digitalwellbeign.data.parser.GdprImportResult
 import com.example.digitalwellbeign.data.parser.ZipAutoDetector
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.ActiveSessionTracker
@@ -17,7 +18,10 @@ import com.example.digitalwellbeign.data.telemetry.InterventionPhase
 import com.example.digitalwellbeign.data.telemetry.UsageMonitorService
 import com.example.digitalwellbeign.data.telemetry.UsageStatsHelper
 import com.example.digitalwellbeign.data.telemetry.ZipReminderWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +29,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -34,6 +40,7 @@ sealed interface ImportUiState {
     data object Idle : ImportUiState
     data object Loading : ImportUiState
     data class Success(val importedCount: Int) : ImportUiState
+    data class ArchiveTooLarge(val sizeBytes: Long?, val limitBytes: Long) : ImportUiState
     data class Error(val message: String) : ImportUiState
 }
 
@@ -83,6 +90,10 @@ class MainViewModel(
 
     private val _autoScanMessage = MutableStateFlow<String?>(null)
     val autoScanMessage: StateFlow<String?> = _autoScanMessage.asStateFlow()
+
+    private val importMutex = Mutex()
+    private var activeImportJob: Job? = null
+    private var activeImportIsSilent: Boolean = false
 
     // --- Fase 3 & 4: Telemetria, Scraper e Gatekeeper Proxy ---
 
@@ -240,6 +251,12 @@ class MainViewModel(
         _downloadTreeUri.value = uriString
     }
 
+    private data class AutoScanCandidate(
+        val uri: Uri,
+        val name: String,
+        val signature: String
+    )
+
     /**
      * Esegue la scansione automatica della cartella Download (o dell'albero autorizzato da downloadTreeUri)
      * alla ricerca dell'archivio instagram*.zip più recente.
@@ -256,13 +273,27 @@ class MainViewModel(
         viewModelScope.launch {
             val detector = ZipAutoDetector(context)
             val reqTimestamp = _requestTimestamp.value
-            val targetFile = withContext(Dispatchers.IO) {
-                detector.findLatestInstagramZip(Uri.parse(treeUriString), reqTimestamp)
+            val candidate = withContext(Dispatchers.IO) {
+                val targetFile = detector.findLatestInstagramZip(Uri.parse(treeUriString), reqTimestamp)
+                    ?: return@withContext null
+                val fileUri = targetFile.uri
+                val fileName = targetFile.name ?: "instagram.zip"
+                val sig = "$fileUri|${targetFile.lastModified()}|${targetFile.length()}"
+                AutoScanCandidate(uri = fileUri, name = fileName, signature = sig)
             }
 
-            if (targetFile != null) {
-                _autoScanMessage.value = "Trovato archivio: ${targetFile.name}. Importazione in corso..."
-                importGdprZip(targetFile.uri)
+            if (candidate != null) {
+                if (isSilent && candidate.signature == onboardingPrefs?.lastRejectedAutoScanSignature) {
+                    return@launch
+                }
+                if (!isSilent) {
+                    _autoScanMessage.value = "Trovato archivio: ${candidate.name}. Importazione in corso..."
+                }
+                importGdprZip(
+                    uri = candidate.uri,
+                    isSilentAutoScan = isSilent,
+                    autoScanSignature = candidate.signature
+                )
             } else {
                 if (!isSilent) {
                     _autoScanMessage.value = "Nessun nuovo archivio instagram-*.zip trovato in Download"
@@ -341,28 +372,132 @@ class MainViewModel(
     }
 
     /**
-     * Avvia in una coroutine l'importazione dell'archivio GDPR (.zip) dall'[uri] fornito.
-     * Aggiorna lo stato in [ImportUiState.Loading], e poi in [ImportUiState.Success] o [ImportUiState.Error].
-     * Al successo (almeno 1 interesse salvato in Room), aggiorna automaticamente lo stato
-     * su COMPLETED e cancella eventuali promemoria pianificati da WorkManager.
+     * Avvia in una coroutine l'importazione dell'archivio GDPR (.zip) dall'[uri] fornito con
+     * coordinamento single-flight preemptible: le selezioni manuali annullano un eventuale auto-scan
+     * silenzioso in corso, mentre gli auto-scan silenziosi cedono se un'importazione è già attiva.
      */
-    fun importGdprZip(uri: Uri) {
-        viewModelScope.launch {
-            _importState.value = ImportUiState.Loading
-            try {
-                val count = repository.importInterestsFromZip(uri)
-                _importState.value = ImportUiState.Success(importedCount = count)
-                if (count > 0) {
-                    onboardingPrefs?.markCompleted()
-                    _exportRequestStatus.value = ExportRequestStatus.COMPLETED
-                    appContext?.let { ZipReminderWorker.cancelReminders(it) }
+    fun importGdprZip(
+        uri: Uri,
+        isSilentAutoScan: Boolean = false,
+        autoScanSignature: String? = null
+    ) {
+        if (isSilentAutoScan && importMutex.isLocked) {
+            return
+        }
+
+        val previousSilentJob = if (!isSilentAutoScan && activeImportIsSilent) activeImportJob else null
+
+        val job = viewModelScope.launch {
+            previousSilentJob?.cancelAndJoin()
+            importMutex.withLock {
+                activeImportIsSilent = isSilentAutoScan
+                if (!isSilentAutoScan) {
+                    _importState.value = ImportUiState.Loading
                 }
-            } catch (e: Exception) {
-                _importState.value = ImportUiState.Error(
-                    message = e.localizedMessage ?: "Errore durante l'importazione dell'archivio ZIP"
-                )
+                try {
+                    when (val result = repository.importInterestsFromZip(uri)) {
+                        is GdprImportResult.Success -> {
+                            val count = result.interests.size
+                            if (count > 0) {
+                                _importState.value = ImportUiState.Success(importedCount = count)
+                                _autoScanMessage.value = null
+                                onboardingPrefs?.markCompleted()
+                                _exportRequestStatus.value = ExportRequestStatus.COMPLETED
+                                appContext?.let { ZipReminderWorker.cancelReminders(it) }
+                            } else if (isSilentAutoScan) {
+                                if (autoScanSignature != null) {
+                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                                }
+                                _autoScanMessage.value = null
+                                _importState.value = ImportUiState.Idle
+                            } else {
+                                _autoScanMessage.value = null
+                                _importState.value = ImportUiState.Error(
+                                    "Nessun interesse estratto dall'archivio selezionato."
+                                )
+                            }
+                        }
+                        is GdprImportResult.ArchiveTooLarge -> {
+                            _autoScanMessage.value = null
+                            if (isSilentAutoScan) {
+                                if (autoScanSignature != null) {
+                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                                }
+                                _importState.value = ImportUiState.Idle
+                            } else {
+                                _importState.value = ImportUiState.ArchiveTooLarge(
+                                    sizeBytes = result.sizeBytes,
+                                    limitBytes = result.limitBytes
+                                )
+                            }
+                        }
+                        is GdprImportResult.UnsupportedOrEmptyArchive -> {
+                            _autoScanMessage.value = null
+                            if (isSilentAutoScan) {
+                                if (autoScanSignature != null) {
+                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                                }
+                                _importState.value = ImportUiState.Idle
+                            } else {
+                                val msg = if (result.hasHtmlEntries) {
+                                    "L'archivio sembra essere in formato HTML. Richiedi un nuovo export da Instagram selezionando il formato JSON."
+                                } else {
+                                    "Nessun dato di attività Instagram trovato nell'archivio selezionato."
+                                }
+                                _importState.value = ImportUiState.Error(msg)
+                            }
+                        }
+                        is GdprImportResult.CorruptArchive -> {
+                            _autoScanMessage.value = null
+                            if (isSilentAutoScan) {
+                                if (autoScanSignature != null) {
+                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                                }
+                                _importState.value = ImportUiState.Idle
+                            } else {
+                                _importState.value = ImportUiState.Error(
+                                    "Archivio ZIP danneggiato o non valido. Riprova a scaricarlo da Instagram."
+                                )
+                            }
+                        }
+                        is GdprImportResult.InsufficientStorage -> {
+                            _autoScanMessage.value = null
+                            _importState.value = if (isSilentAutoScan) {
+                                ImportUiState.Idle
+                            } else {
+                                ImportUiState.Error(
+                                    "Spazio di archiviazione insufficiente sul dispositivo per elaborare l'archivio."
+                                )
+                            }
+                        }
+                        is GdprImportResult.ReadError -> {
+                            _autoScanMessage.value = null
+                            _importState.value = if (isSilentAutoScan) {
+                                ImportUiState.Idle
+                            } else {
+                                ImportUiState.Error(
+                                    "Impossibile leggere l'archivio selezionato. Riprova."
+                                )
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    _autoScanMessage.value = null
+                    _importState.value = if (isSilentAutoScan) {
+                        ImportUiState.Idle
+                    } else {
+                        ImportUiState.Error(
+                            message = e.localizedMessage ?: "Errore durante l'importazione dell'archivio ZIP"
+                        )
+                    }
+                } finally {
+                    activeImportIsSilent = false
+                }
             }
         }
+        activeImportJob = job
     }
 
     /**

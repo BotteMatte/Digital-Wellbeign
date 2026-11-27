@@ -1,6 +1,5 @@
 package com.example.digitalwellbeign.data.parser
 
-import android.content.ContentResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,8 +13,7 @@ import java.util.zip.ZipOutputStream
 class InterestCompactorTest {
 
     private val compactor = InterestCompactor()
-    private val dummyResolver = object : ContentResolver(null) {}
-    private val parser = GdprZipParser(dummyResolver, compactor)
+    private val parser = GdprZipParser(compactor)
 
     private data class SimulatedAdPost(
         val owner: String,

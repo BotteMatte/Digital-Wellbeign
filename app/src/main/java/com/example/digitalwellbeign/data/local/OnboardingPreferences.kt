@@ -65,6 +65,16 @@ class OnboardingPreferences(
             prefs.edit().putString(KEY_DOWNLOAD_TREE_URI, value).apply()
         }
 
+    var lastRejectedAutoScanSignature: String?
+        get() = prefs.getString(KEY_LAST_REJECTED_AUTO_SCAN_SIG, null)
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_LAST_REJECTED_AUTO_SCAN_SIG).apply()
+            } else {
+                prefs.edit().putString(KEY_LAST_REJECTED_AUTO_SCAN_SIG, value).apply()
+            }
+        }
+
     val preAlertThreshold: Int
         get() = readNormalizedThresholds().first
 
@@ -116,6 +126,7 @@ class OnboardingPreferences(
     fun markCompleted() {
         prefs.edit()
             .putString(KEY_EXPORT_STATUS, ExportRequestStatus.COMPLETED.name)
+            .remove(KEY_LAST_REJECTED_AUTO_SCAN_SIG)
             .apply()
     }
 
@@ -126,6 +137,7 @@ class OnboardingPreferences(
         prefs.edit()
             .putString(KEY_EXPORT_STATUS, ExportRequestStatus.NOT_REQUESTED.name)
             .putLong(KEY_REQUEST_TIMESTAMP, 0L)
+            .remove(KEY_LAST_REJECTED_AUTO_SCAN_SIG)
             .apply()
     }
 
@@ -150,6 +162,7 @@ class OnboardingPreferences(
         private const val KEY_EXPORT_STATUS = "export_request_status"
         private const val KEY_REQUEST_TIMESTAMP = "export_request_timestamp"
         private const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
+        private const val KEY_LAST_REJECTED_AUTO_SCAN_SIG = "last_rejected_auto_scan_sig"
         private const val KEY_PRE_ALERT_THRESHOLD = "pre_alert_threshold"
         private const val KEY_INTERVENTION_THRESHOLD = "intervention_threshold"
 

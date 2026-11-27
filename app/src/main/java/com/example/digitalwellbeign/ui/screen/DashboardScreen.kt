@@ -7,6 +7,8 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +24,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +64,7 @@ import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -73,7 +76,8 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val listState = rememberLazyListState()
+    val scrollState = rememberScrollState()
+    var scrollToTopJob by remember { mutableStateOf<Job?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val interests by viewModel.interests.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
@@ -137,8 +141,18 @@ fun DashboardScreen(
                         modifier = Modifier
                             .offset(y = (-6).dp)
                             .clickable {
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(0)
+                                if (scrollState.value > 0) {
+                                    scrollToTopJob?.cancel()
+                                    scrollToTopJob = coroutineScope.launch {
+                                        val durationMs = (scrollState.value / 5).coerceIn(300, 650)
+                                        scrollState.animateScrollTo(
+                                            value = 0,
+                                            animationSpec = tween(
+                                                durationMillis = durationMs,
+                                                easing = FastOutSlowInEasing
+                                            )
+                                        )
+                                    }
                                 }
                             }
                     )
@@ -150,16 +164,15 @@ fun DashboardScreen(
         },
         modifier = modifier
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // --- TOP BANNER: LANCIA INSTAGRAM ORA & STATO GATEKEEPER ---
-            item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -260,10 +273,8 @@ fun DashboardScreen(
                         }
                     }
                 }
-            }
 
             // --- CARD 1: ARCHIVIO LOCALE GDPR ---
-            item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -365,7 +376,8 @@ fun DashboardScreen(
 
                         // Banner stato importazione
                         when (val state = importState) {
-                            is ImportUiState.Idle -> {}
+                            is ImportUiState.Idle,
+                            is ImportUiState.ArchiveTooLarge -> {}
                             is ImportUiState.Loading -> {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
@@ -474,10 +486,8 @@ fun DashboardScreen(
                         }
                     }
                 }
-            }
 
             // --- CARD 2: TELEMETRIA UTILIZZO (UsageStats) ---
-            item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -641,10 +651,8 @@ fun DashboardScreen(
                         }
                     }
                 }
-            }
 
             // --- CARD 3: SCRAPER DINAMICO E BENESSERE DIGITALE ---
-            item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -926,20 +934,16 @@ fun DashboardScreen(
                         )
                     }
                 }
-            }
 
             // --- SEZIONE 3: ELENCO DEGLI INTERESSI ESTRATTI ---
-            item {
                 Text(
                     text = "Interessi ed Attività Estratte (per Rilevanza):",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
 
             if (interests.isEmpty()) {
-                item {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -953,10 +957,11 @@ fun DashboardScreen(
                             textAlign = TextAlign.Center
                         )
                     }
-                }
             } else {
-                items(interests, key = { it.id }) { item ->
-                    InterestItemCard(item = item)
+                interests.forEach { item ->
+                    key(item.id) {
+                        InterestItemCard(item = item)
+                    }
                 }
             }
         }

@@ -40,7 +40,7 @@ data class PostCoOccurrence(
  * 3. Grafo di co-occorrenza (Author Diversity Bonus + Propagazione Brand -> Macro-Interesse)
  *    e Cross-Entity Token Voting su nomi composti e titoli visitati.
  * 4. Compattamento algoritmico (stripping suffissi social, prefisso sicuro, suffisso composto
- *    e Jaro-Winkler >= 0.90) con taglio Top-20 Macro-Interessi + Top-5 Luoghi di Interesse.
+ *    e Jaro-Winkler >= 0.90) con taglio Top-15 Macro-Interessi + Top-5 Luoghi di Interesse.
  */
 class InterestCompactor {
 
@@ -287,6 +287,29 @@ class InterestCompactor {
         )
 
         private val VOWELS = setOf('a', 'e', 'i', 'o', 'u', 'y', 'à', 'è', 'é', 'ì', 'ò', 'ù')
+
+        private const val MULTI_MONTH_MIN_SPAN_SEC = 60L * 86_400L
+
+        private val ACTIVE_TOPIC_CATEGORIES = setOf(
+            CATEGORY_SAVED_HASHTAG,
+            CATEGORY_INTERESTED_HASHTAG,
+            CATEGORY_LIKED_HASHTAG,
+            CATEGORY_RICERCA
+        )
+
+        // Precompiled Regex constants hoisted out of hot loops
+        private val LINK_SEPARATOR_REGEX = Regex("""\s*(?:\||—|–|•|·|»|«)\s*|\s+[-:/]\s+""")
+        private val WWW_PREFIX_REGEX = Regex("""^www\.""", RegexOption.IGNORE_CASE)
+        private val TLD_SUFFIX_REGEX = Regex(
+            """\.(com|it|eu|org|net|io|cc|co\.uk|tv|gg|shop|store|info|biz)\b.*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val COUNTRY_SUFFIX_REGEX = Regex("""(?:\s+|-)(?:italia|italy)$""", RegexOption.IGNORE_CASE)
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val EMAIL_REGEX = Regex("""[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}""")
+        private val NON_ALNUM_SPACE_REGEX = Regex("""[^A-Za-z0-9 ]""")
+        private val COMBINING_DIACRITICAL_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+        private val NON_LOWER_ALNUM_SPACE_REGEX = Regex("""[^a-z0-9 ]""")
     }
 
     private data class CleanedCandidate(
@@ -354,7 +377,7 @@ class InterestCompactor {
     }
 
     /**
-     * Esegue la pipeline a 4 fasi per estrarre i **Top-20 Macro-Interessi** (sopprimendo brand e
+     * Esegue la pipeline a 4 fasi per estrarre i **Top-15 Macro-Interessi** (sopprimendo brand e
      * satelliti ma propagando il loro punteggio verso i temi co-occorrenti) e i **Top-5 Luoghi di Interesse**,
      * assegnando `extractedAt` strettamente decrescente (`baseTimestamp - index`).
      */
@@ -369,6 +392,10 @@ class InterestCompactor {
         val topicBuckets = mutableMapOf<String, MacroClusterAccumulator>()
         val topicCollapsedIndex = mutableMapOf<String, String>()
         val locationBuckets = mutableMapOf<String, MacroClusterAccumulator>()
+        val categoryMinTs = mutableMapOf<String, Long>()
+        val categoryMaxTs = mutableMapOf<String, Long>()
+        var globalMinTs = Long.MAX_VALUE
+        var globalMaxTs = Long.MIN_VALUE
 
         // Raccoglie testi grezzi di entità ad alta intenzionalità e chiavi geografiche secondarie (es. regioni)
         val entityRawTexts = mutableListOf<Pair<String, String>>() // Pair(entityOwnerKey, rawText)
@@ -474,6 +501,12 @@ class InterestCompactor {
                     }
 
                     val monthBucket = toMonthBucket(raw.timestampSec)
+                    normalizeEpochSec(raw.timestampSec)?.let { sec ->
+                        categoryMinTs[canonicalCat] = minOf(categoryMinTs[canonicalCat] ?: sec, sec)
+                        categoryMaxTs[canonicalCat] = maxOf(categoryMaxTs[canonicalCat] ?: sec, sec)
+                        if (sec < globalMinTs) globalMinTs = sec
+                        if (sec > globalMaxTs) globalMaxTs = sec
+                    }
 
                     if (existingKey != null) {
                         val acc = topicBuckets[existingKey]!!
@@ -547,6 +580,10 @@ class InterestCompactor {
 
             val postMonth = toMonthBucket(post.timestampSec)
             if (postMonth != null) hasAnyTimestamps = true
+            normalizeEpochSec(post.timestampSec)?.let { sec ->
+                if (sec < globalMinTs) globalMinTs = sec
+                if (sec > globalMaxTs) globalMaxTs = sec
+            }
 
             val postTagKeys = post.hashtags.mapNotNull { rawTag ->
                 tagCache.getOrPut(rawTag) {
@@ -719,9 +756,23 @@ class InterestCompactor {
             }
 
             // 1. Compressione sub-lineare del baseScore (più severa se il tema è concentrato in 1 solo mese
-            //    come un hype passeggero, più generosa se è stabile nel tempo o è una Collezione Salvata)
+            //    come un hype passeggero, solo quando la fonte attiva copre almeno 60 giorni osservati)
             val hasCollectionBoost = CATEGORY_SAVED_COLLECTION in cluster.distinctTopicCategories
-            val isTemporalSpike = hasAnyTimestamps && cluster.distinctMonths.size == 1 && !hasCollectionBoost
+            val activeCats = cluster.distinctTopicCategories.filter { it in ACTIVE_TOPIC_CATEGORIES }
+            val relevantCats = if (activeCats.isNotEmpty()) activeCats else cluster.distinctTopicCategories.toList()
+            val hasObservedMultiMonthSpan = if (relevantCats.any { it in categoryMinTs }) {
+                relevantCats.any { cat ->
+                    val minT = categoryMinTs[cat]
+                    val maxT = categoryMaxTs[cat]
+                    minT != null && maxT != null && (maxT - minT) >= MULTI_MONTH_MIN_SPAN_SEC
+                }
+            } else {
+                globalMinTs != Long.MAX_VALUE && (globalMaxTs - globalMinTs) >= MULTI_MONTH_MIN_SPAN_SEC
+            }
+            val isTemporalSpike = hasAnyTimestamps &&
+                    hasObservedMultiMonthSpan &&
+                    cluster.distinctMonths.size == 1 &&
+                    !hasCollectionBoost
             if (isTemporalSpike && cluster.baseScore > 20) {
                 cluster.baseScore = 20 + (kotlin.math.sqrt((cluster.baseScore - 20).toDouble()) * 3.0).toInt()
             } else if (cluster.baseScore > 30) {
@@ -1159,46 +1210,6 @@ class InterestCompactor {
         else -> false
     }
 
-    private fun resolveEntityCanonicalKey(
-        ownerKey: String,
-        ownerCollapsed: String,
-        compactedEntities: List<EntityAccumulator>
-    ): String {
-        val match = findMatchingEntity(ownerKey, ownerCollapsed, compactedEntities)
-        return match?.clusterKey ?: ownerKey
-    }
-
-    private fun findMatchingEntity(
-        key: String,
-        collapsedKey: String,
-        compactedEntities: List<EntityAccumulator>
-    ): EntityAccumulator? {
-        return compactedEntities.firstOrNull { entity ->
-            entity.clusterKey == key ||
-                    entity.collapsedKey == collapsedKey ||
-                    (entity.clusterKey.length >= 5 && (key.startsWith(entity.clusterKey) || collapsedKey.startsWith(entity.collapsedKey))) ||
-                    (entity.clusterKey.length >= 5 && (key.contains(entity.clusterKey) || collapsedKey.contains(entity.collapsedKey))) ||
-                    (key.length >= 5 && (entity.clusterKey.startsWith(key) || entity.collapsedKey.startsWith(collapsedKey))) ||
-                    (entity.clusterKey.length >= 3 && key.startsWith("${entity.clusterKey} ")) ||
-                    isFuzzyMatch(entity.clusterKey, key)
-        }
-    }
-
-    private fun findCoOccurringOwnersForKey(
-        key: String,
-        collapsedKey: String,
-        topicKeyToOwners: Map<String, MutableSet<String>>
-    ): Set<String> {
-        val result = mutableSetOf<String>()
-        topicKeyToOwners[key]?.let { result.addAll(it) }
-        for ((tagKey, owners) in topicKeyToOwners) {
-            if (tagKey != key && tagKey.replace(" ", "") == collapsedKey) {
-                result.addAll(owners)
-            }
-        }
-        return result
-    }
-
     /**
      * Determina se una categoria canonica è di tipo Entity-Native (brand/account/sito) anziché Topic-Native.
      */
@@ -1429,9 +1440,8 @@ class InterestCompactor {
 
         if (isTechnicalNoise(normalized)) return null
 
-        val separatorRegex = Regex("""\s*(?:\||—|–|•|·|»|«)\s*|\s+[-:/]\s+""")
-        val rawSegments = if (separatorRegex.containsMatchIn(normalized)) {
-            normalized.split(separatorRegex)
+        val rawSegments = if (LINK_SEPARATOR_REGEX.containsMatchIn(normalized)) {
+            normalized.split(LINK_SEPARATOR_REGEX)
         } else {
             listOf(normalized)
         }
@@ -1440,8 +1450,8 @@ class InterestCompactor {
 
         for (seg in rawSegments) {
             var cleanedSeg = seg.trim()
-                .replace(Regex("""^www\.""", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("""\.(com|it|eu|org|net|io|cc|co\.uk|tv|gg|shop|store|info|biz)\b.*$""", RegexOption.IGNORE_CASE), "")
+                .replace(WWW_PREFIX_REGEX, "")
+                .replace(TLD_SUFFIX_REGEX, "")
                 .replace(DOTTED_CORPORATE_REGEX, " ")
                 .trim()
 
@@ -1620,10 +1630,7 @@ class InterestCompactor {
 
         // Estrae la città primaria prima della virgola (es. "Bologna, Emilia-Romagna, Italy" -> "Bologna")
         val primarySegment = fixed.substringBefore(',').trim()
-        val withoutCountry = primarySegment.replace(
-            Regex("""(?:\s+|-)(?:italia|italy)$""", RegexOption.IGNORE_CASE),
-            ""
-        ).trim()
+        val withoutCountry = primarySegment.replace(COUNTRY_SUFFIX_REGEX, "").trim()
         val candidate = if (withoutCountry.length >= 3) withoutCountry else fixed
         val cleaned = cleanRawString(candidate)
         if (cleaned.length !in 3..45 || cleaned.none { it.isLetter() }) return null
@@ -1656,7 +1663,7 @@ class InterestCompactor {
         }
 
         return sb.toString()
-            .replace(Regex("""\s+"""), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim(' ', '\'', '&', '-')
     }
 
@@ -1673,7 +1680,7 @@ class InterestCompactor {
         ) {
             return true
         }
-        if (Regex("""[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}""").containsMatchIn(lower)) {
+        if (EMAIL_REGEX.containsMatchIn(lower)) {
             return true
         }
         return false
@@ -1701,8 +1708,8 @@ class InterestCompactor {
 
     private fun detectOriginalAcronyms(rawText: String): Set<String> {
         val words = rawText
-            .replace(Regex("""[^A-Za-z0-9 ]"""), " ")
-            .split(Regex("""\s+"""))
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
+            .split(WHITESPACE_REGEX)
             .filter { it.isNotBlank() }
 
         val hasLongAllCapsWords = words.any { w -> w.length >= 4 && w.all { !it.isLetter() || it.isUpperCase() } }
@@ -1753,10 +1760,10 @@ class InterestCompactor {
 
     private fun toAccentFreeKey(input: String): String {
         val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
-            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+            .replace(COMBINING_DIACRITICAL_REGEX, "")
         return decomposed.lowercase(Locale.ROOT)
-            .replace(Regex("""[^a-z0-9 ]"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(NON_LOWER_ALNUM_SPACE_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
     }
 
@@ -1809,13 +1816,17 @@ class InterestCompactor {
         else -> 1
     }
 
+    private fun normalizeEpochSec(timestamp: Long?): Long? {
+        if (timestamp == null || timestamp <= 0L) return null
+        return if (timestamp > 10_000_000_000L) timestamp / 1000L else timestamp
+    }
+
     /**
      * Converte un timestamp epoch (in secondi o millisecondi) in un indice mensile discreto (blocchi da 30 giorni)
      * per calcolare la consistenza temporale (`distinctMonths`) senza allocazioni di `Calendar`.
      */
     private fun toMonthBucket(timestamp: Long?): Int? {
-        if (timestamp == null || timestamp <= 0L) return null
-        val seconds = if (timestamp > 10_000_000_000L) timestamp / 1000L else timestamp
+        val seconds = normalizeEpochSec(timestamp) ?: return null
         return (seconds / 2_592_000L).toInt()
     }
 

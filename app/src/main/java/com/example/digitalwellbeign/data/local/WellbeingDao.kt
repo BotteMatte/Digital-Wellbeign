@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -67,6 +68,15 @@ interface WellbeingDao {
 
     @Query("DELETE FROM user_interests")
     suspend fun clearAllInterests()
+
+    /**
+     * Sostituisce atomicamente tutti gli interessi memorizzati in una singola transazione Room.
+     */
+    @Transaction
+    suspend fun replaceAllInterests(interests: List<UserInterestEntity>) {
+        clearAllInterests()
+        insertInterests(interests)
+    }
 
     // --- Session Metrics ---
 
