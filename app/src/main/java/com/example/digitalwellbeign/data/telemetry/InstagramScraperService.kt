@@ -163,13 +163,16 @@ class InstagramScraperService : AccessibilityService() {
         stateObserverJob?.cancel()
         stateObserverJob = serviceScope.launch {
             combine(
-                ActiveSessionTracker.isServiceRunning,
+                combine(
+                    ActiveSessionTracker.isServiceRunning,
+                    ActiveSessionTracker.isMonitoringPaused
+                ) { running, paused -> running && !paused },
                 ActiveSessionTracker.interventionPhase,
                 ActiveSessionTracker.weightedScrollScore,
                 ActiveSessionTracker.preAlertThreshold,
                 ActiveSessionTracker.interventionThreshold
-            ) { running, phase, score, pre, inter ->
-                OverlaySnapshot(running, phase, score, pre, inter)
+            ) { monitoringActive, phase, score, pre, inter ->
+                OverlaySnapshot(monitoringActive, phase, score, pre, inter)
             }.collect {
                 reconcileOverlay()
             }
@@ -215,8 +218,8 @@ class InstagramScraperService : AccessibilityService() {
         // 3. Guardia su apertura diretta di Instagram
         checkDirectInstagramAccessGuard(now)
 
-        // 4. Opera in sinergia con UsageMonitorService
-        if (!ActiveSessionTracker.isServiceRunning.value) return
+        // 4. Opera in sinergia con UsageMonitorService (rispetta anche lo stato di pausa)
+        if (!ActiveSessionTracker.isServiceRunning.value || ActiveSessionTracker.isMonitoringPaused.value) return
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
@@ -262,7 +265,8 @@ class InstagramScraperService : AccessibilityService() {
             val canShowOverlay = isInstagramWindowFocused &&
                 isScreenInteractive() &&
                 !isKeyguardLocked() &&
-                ActiveSessionTracker.isServiceRunning.value
+                ActiveSessionTracker.isServiceRunning.value &&
+                !ActiveSessionTracker.isMonitoringPaused.value
 
             if (!canShowOverlay) {
                 controller.dismissAll()

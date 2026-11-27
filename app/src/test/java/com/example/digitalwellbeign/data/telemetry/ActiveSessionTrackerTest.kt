@@ -274,4 +274,23 @@ class ActiveSessionTrackerTest {
         assertEquals(10, ActiveSessionTracker.lastCapturedSnippets.value.size)
         assertTrue(ActiveSessionTracker.lastCapturedSnippets.value.contains("Topic1"))
     }
+
+    @Test
+    fun testMonitoringPauseToggleAndResetOnServiceStop() {
+        assertFalse(ActiveSessionTracker.isMonitoringPaused.value)
+
+        ActiveSessionTracker.setServiceRunning(true)
+        assertTrue(ActiveSessionTracker.toggleMonitoringPaused())
+        assertTrue(ActiveSessionTracker.isMonitoringPaused.value)
+
+        assertFalse(ActiveSessionTracker.toggleMonitoringPaused())
+        assertFalse(ActiveSessionTracker.isMonitoringPaused.value)
+
+        ActiveSessionTracker.setMonitoringPaused(true)
+        assertTrue(ActiveSessionTracker.isMonitoringPaused.value)
+
+        // Fermare il servizio azzera anche lo stato di pausa
+        ActiveSessionTracker.setServiceRunning(false)
+        assertFalse(ActiveSessionTracker.isMonitoringPaused.value)
+    }
 }

@@ -1,5 +1,6 @@
 package com.example.digitalwellbeign.data.telemetry
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -36,6 +37,7 @@ class UsageMonitorService : Service() {
     companion object {
         const val CHANNEL_ID = "digital_wellbeing_monitor_channel"
         const val NOTIFICATION_ID = 2001
+        const val ACTION_TOGGLE_MONITORING = "com.example.digitalwellbeign.ACTION_TOGGLE_MONITORING"
         private const val CHECK_INTERVAL_MS = 3000L
 
         /**
@@ -76,6 +78,20 @@ class UsageMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TOGGLE_MONITORING) {
+            val isPaused = ActiveSessionTracker.toggleMonitoringPaused()
+            if (isPaused) {
+                serviceScope.launch {
+                    closeActiveSessionIfAny()
+                }
+                usageStatsHelper.resetTrackingState()
+            }
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager?.notify(NOTIFICATION_ID, buildNotification(isPaused))
+            return START_STICKY
+        }
+
+        ActiveSessionTracker.setMonitoringPaused(false)
         startInForeground()
         startMonitoringLoop()
         return START_STICKY
@@ -89,7 +105,24 @@ class UsageMonitorService : Service() {
      */
     private fun startInForeground() {
         createNotificationChannel()
+        val notification = buildNotification(isPaused = ActiveSessionTracker.isMonitoringPaused.value)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    /**
+     * Costruisce la notifica persistente con tap principale verso la Dashboard
+     * e pulsante di azione rapida per mettere in pausa o riattivare il monitoraggio.
+     */
+    private fun buildNotification(isPaused: Boolean): Notification {
         val notificationIntent = Intent(this, MainActivity::class.java).apply {
             putExtra("OPEN_DASHBOARD_DIRECTLY", true)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -102,24 +135,44 @@ class UsageMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val toggleIntent = Intent(this, UsageMonitorService::class.java).apply {
+            action = ACTION_TOGGLE_MONITORING
+        }
+        val togglePendingIntent = PendingIntent.getService(
+            this,
+            1,
+            toggleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val contentText = if (isPaused) {
+            "Monitoraggio in pausa"
+        } else {
+            "Monitoraggio Digital Wellbeing attivo"
+        }
+        val actionLabel = if (isPaused) "Riattiva" else "Metti in pausa"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Digital Wellbeing")
-            .setContentText("Monitoraggio Digital Wellbeing attivo")
+            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(pendingIntent)
+            .addAction(0, actionLabel, togglePendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    private suspend fun closeActiveSessionIfAny() {
+        val currentActiveId = ActiveSessionTracker.activeSessionId.value ?: return
+        val wasPassive = ActiveSessionTracker.isPassiveScrolling.value ||
+            ActiveSessionTracker.hasEverBeenPassiveInSession.value
+        repository.closeSession(
+            currentActiveId,
+            System.currentTimeMillis(),
+            isPassive = wasPassive
+        )
+        ActiveSessionTracker.endSession()
     }
 
     /**
@@ -151,6 +204,13 @@ class UsageMonitorService : Service() {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
 
             while (isActive) {
+                if (ActiveSessionTracker.isMonitoringPaused.value) {
+                    closeActiveSessionIfAny()
+                    usageStatsHelper.resetTrackingState()
+                    delay(CHECK_INTERVAL_MS)
+                    continue
+                }
+
                 val isInteractive = powerManager?.isInteractive ?: true
 
                 if (isInteractive) {

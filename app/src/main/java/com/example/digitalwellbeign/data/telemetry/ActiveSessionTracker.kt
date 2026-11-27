@@ -38,6 +38,9 @@ object ActiveSessionTracker {
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
 
+    private val _isMonitoringPaused = MutableStateFlow(false)
+    val isMonitoringPaused: StateFlow<Boolean> = _isMonitoringPaused.asStateFlow()
+
     private val _activePackage = MutableStateFlow<String?>(null)
     val activePackage: StateFlow<String?> = _activePackage.asStateFlow()
 
@@ -117,10 +120,34 @@ object ActiveSessionTracker {
 
     /**
      * Aggiorna lo stato di esecuzione del servizio in foreground.
+     * Quando il servizio viene arrestato, azzera anche lo stato di pausa.
      */
     fun setServiceRunning(running: Boolean) {
         synchronized(stateLock) {
             _isServiceRunning.value = running
+            if (!running) {
+                _isMonitoringPaused.value = false
+            }
+        }
+    }
+
+    /**
+     * Imposta esplicitamente lo stato di pausa del monitoraggio (polling, scraping e overlay).
+     */
+    fun setMonitoringPaused(paused: Boolean) {
+        synchronized(stateLock) {
+            _isMonitoringPaused.value = paused
+        }
+    }
+
+    /**
+     * Inverte lo stato di pausa del monitoraggio e restituisce il nuovo valore.
+     */
+    fun toggleMonitoringPaused(): Boolean {
+        synchronized(stateLock) {
+            val newPaused = !_isMonitoringPaused.value
+            _isMonitoringPaused.value = newPaused
+            return newPaused
         }
     }
 
