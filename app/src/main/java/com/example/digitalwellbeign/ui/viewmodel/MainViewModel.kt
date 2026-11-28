@@ -6,12 +6,16 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.GeminiKeyStore
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.parser.GdprImportResult
 import com.example.digitalwellbeign.data.parser.ZipAutoDetector
+import com.example.digitalwellbeign.data.remote.PhrasePrefetchWorker
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
 import com.example.digitalwellbeign.data.telemetry.ActiveSessionTracker
 import com.example.digitalwellbeign.data.telemetry.InterventionPhase
@@ -27,6 +31,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +49,20 @@ sealed interface ImportUiState {
     data class ArchiveTooLarge(val sizeBytes: Long?, val limitBytes: Long) : ImportUiState
     data class Error(val message: String) : ImportUiState
 }
+
+data class PhrasePoolCounts(
+    val day: Int = 0,
+    val night: Int = 0,
+    val any: Int = 0
+) {
+    val total: Int get() = day + night + any
+}
+
+data class InterventionStats(
+    val exitCount: Int = 0,
+    val continueCount: Int = 0,
+    val externalDismissCount: Int = 0
+)
 
 /**
  * ViewModel principale responsabile della gestione dello stato della dashboard,
@@ -191,6 +211,79 @@ class MainViewModel(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyList()
         )
+
+    // --- Mind-Wandering AI (BYOK) & Telemetria Esiti ---
+
+    private val geminiKeyStore: GeminiKeyStore? = appContext?.let { GeminiKeyStore(it) }
+
+    private val _hasUserByokKey = MutableStateFlow(geminiKeyStore?.hasUserByokKey() ?: false)
+    val hasUserByokKey: StateFlow<Boolean> = _hasUserByokKey.asStateFlow()
+
+    private val _isGeminiConfigured = MutableStateFlow(geminiKeyStore?.isConfigured() ?: false)
+    val isGeminiConfigured: StateFlow<Boolean> = _isGeminiConfigured.asStateFlow()
+
+    val phrasePoolCounts: StateFlow<PhrasePoolCounts> = repository.cachedPhrases
+        .map { list ->
+            PhrasePoolCounts(
+                day = list.count { it.timeSlot == "DAY" },
+                night = list.count { it.timeSlot == "NIGHT" },
+                any = list.count { it.timeSlot == "ANY" }
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = PhrasePoolCounts()
+        )
+
+    val interventionStats: StateFlow<InterventionStats> = repository.outcomeCounts
+        .map { rows ->
+            val byOutcome = rows.associate { it.outcome to it.count }
+            InterventionStats(
+                exitCount = byOutcome["EXIT"] ?: 0,
+                continueCount = byOutcome["CONTINUE"] ?: 0,
+                externalDismissCount = byOutcome["DISMISSED_EXTERNAL"] ?: 0
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = InterventionStats()
+        )
+
+    val phraseWorkState: StateFlow<WorkInfo.State?> = (
+        appContext?.let { ctx ->
+            WorkManager.getInstance(ctx.applicationContext)
+                .getWorkInfosForUniqueWorkFlow(PhrasePrefetchWorker.UNIQUE_WORK_NAME)
+                .map { infos -> infos.firstOrNull()?.state }
+        } ?: flowOf(null)
+        ).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    fun saveGeminiApiKey(key: String) {
+        val store = geminiKeyStore ?: return
+        store.saveUserApiKey(key)
+        _hasUserByokKey.value = store.hasUserByokKey()
+        _isGeminiConfigured.value = store.isConfigured()
+        if (store.isConfigured()) {
+            triggerPhraseRefresh()
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        val store = geminiKeyStore ?: return
+        store.clearUserApiKey()
+        _hasUserByokKey.value = store.hasUserByokKey()
+        _isGeminiConfigured.value = store.isConfigured()
+        appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
+    }
+
+    fun triggerPhraseRefresh() {
+        appContext?.let { PhrasePrefetchWorker.enqueueRefresh(it) }
+    }
 
     init {
         onboardingPrefs?.let { prefs ->
@@ -403,7 +496,10 @@ class MainViewModel(
                                 _autoScanMessage.value = null
                                 onboardingPrefs?.markCompleted()
                                 _exportRequestStatus.value = ExportRequestStatus.COMPLETED
-                                appContext?.let { ZipReminderWorker.cancelReminders(it) }
+                                appContext?.let {
+                                    ZipReminderWorker.cancelReminders(it)
+                                    PhrasePrefetchWorker.enqueueRefresh(it)
+                                }
                             } else if (isSilentAutoScan) {
                                 if (autoScanSignature != null) {
                                     onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
@@ -523,16 +619,21 @@ class MainViewModel(
             repository.insertInterests(mockList)
             onboardingPrefs?.markCompleted()
             _exportRequestStatus.value = ExportRequestStatus.COMPLETED
-            appContext?.let { ZipReminderWorker.cancelReminders(it) }
+            appContext?.let {
+                ZipReminderWorker.cancelReminders(it)
+                PhrasePrefetchWorker.enqueueRefresh(it)
+            }
         }
     }
 
     /**
-     * Svuota la tabella degli interessi nel database Room locale e resetta lo stato a NOT_REQUESTED.
+     * Svuota atomicamente la tabella degli interessi e la cache frasi nel database Room locale,
+     * annulla eventuali worker in coda e resetta lo stato a NOT_REQUESTED.
      */
     fun clearInterests() {
         viewModelScope.launch {
-            repository.clearAllInterests()
+            appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
+            repository.clearAllInterestsAndCachedPhrases()
             onboardingPrefs?.resetStatus()
             _exportRequestStatus.value = ExportRequestStatus.NOT_REQUESTED
         }

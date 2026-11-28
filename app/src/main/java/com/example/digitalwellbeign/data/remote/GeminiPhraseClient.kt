@@ -1,0 +1,327 @@
+package com.example.digitalwellbeign.data.remote
+
+import android.util.Log
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonSyntaxException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import kotlin.coroutines.resume
+
+sealed class PhraseGenerationResult {
+    data class Success(
+        val phrases: List<ValidatedPhrase>,
+        val latencyMs: Long,
+        val httpStatus: Int,
+        val rejectedCount: Int
+    ) : PhraseGenerationResult()
+
+    data class NonRetryableError(
+        val httpStatus: Int,
+        val reason: String
+    ) : PhraseGenerationResult()
+
+    data class RetryableError(
+        val httpStatus: Int?,
+        val reason: String
+    ) : PhraseGenerationResult()
+}
+
+/**
+ * Zero-dependency HTTPS client calling the Google Gemini REST `generateContent` endpoint
+ * via JDK `HttpURLConnection` + bundled `Gson`.
+ *
+ * Security invariants:
+ * - API key is transmitted exclusively via `x-goog-api-key` header (never query params).
+ * - API key is redacted from all logged telemetry strings.
+ * - Only coarse macro-interests and a boolean `allowPlaceSlot` leave the device.
+ */
+class GeminiPhraseClient(
+    private val validator: PhraseBatchValidator = PhraseBatchValidator(),
+    private val baseUrl: String = DEFAULT_BASE_URL,
+    private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val logger: (String) -> Unit = { msg -> runCatching { Log.d(LOG_TAG, msg) } },
+    private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
+) {
+
+    companion object {
+        const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+        const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
+        const val DEFAULT_READ_TIMEOUT_MS = 20_000
+        const val MAX_OUTPUT_TOKENS = 4096
+        private const val LOG_TAG = "PhraseGenTelemetry"
+        private val VALID_MODEL_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+        private val NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 403, 404, 429)
+    }
+
+    private val gson = Gson()
+
+    suspend fun generateBatch(
+        macroInterests: List<String>,
+        allowPlaceSlot: Boolean,
+        model: String,
+        apiKey: String
+    ): PhraseGenerationResult = withContext(Dispatchers.IO) {
+        val cleanModel = model.trim()
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext PhraseGenerationResult.NonRetryableError(401, "Missing API key")
+        }
+        if (!VALID_MODEL_REGEX.matches(cleanModel)) {
+            return@withContext PhraseGenerationResult.NonRetryableError(400, "Invalid model identifier")
+        }
+
+        val cappedInterests = macroInterests
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(15)
+        if (cappedInterests.isEmpty()) {
+            return@withContext PhraseGenerationResult.NonRetryableError(400, "No macro interests")
+        }
+
+        val startMs = System.currentTimeMillis()
+        val endpointUrl = URL("${baseUrl.trimEnd('/')}/v1beta/models/$cleanModel:generateContent")
+        val requestBody = buildRequestBodyJson(cappedInterests, allowPlaceSlot)
+
+        val connection = try {
+            connectionFactory(endpointUrl)
+        } catch (e: IOException) {
+            val reason = redact(e.message ?: "Connection creation failed", cleanKey)
+            logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
+            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+        }
+
+        val responsePair = try {
+            executePostCancellable(connection, cleanKey, requestBody)
+        } catch (e: SocketTimeoutException) {
+            val reason = redact("Timeout: ${e.message ?: "read/connect timed out"}", cleanKey)
+            logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
+            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+        } catch (e: IOException) {
+            val reason = redact("IO error: ${e.message ?: "network failure"}", cleanKey)
+            logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
+            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+        }
+
+        val (httpCode, responseBody) = responsePair
+        val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+
+        if (httpCode != HttpURLConnection.HTTP_OK) {
+            val reason = redact("HTTP $httpCode", cleanKey)
+            logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey)
+            return@withContext if (httpCode in NON_RETRYABLE_HTTP_CODES) {
+                PhraseGenerationResult.NonRetryableError(httpCode, reason)
+            } else {
+                PhraseGenerationResult.RetryableError(httpCode, reason)
+            }
+        }
+
+        val parsed = parseAndValidateResponse(responseBody, allowPlaceSlot)
+        if (parsed == null) {
+            val reason = "Malformed or truncated Gemini JSON response"
+            logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey)
+            return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
+        }
+
+        if (parsed.accepted.isEmpty()) {
+            val reason = "Too few valid phrases after validation (rejected=${parsed.rejectedCount})"
+            logTelemetry(cleanModel, latencyMs, httpCode, 0, parsed.rejectedCount, reason, cleanKey)
+            return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
+        }
+
+        logTelemetry(cleanModel, latencyMs, httpCode, parsed.accepted.size, parsed.rejectedCount, "OK", cleanKey)
+        PhraseGenerationResult.Success(
+            phrases = parsed.accepted,
+            latencyMs = latencyMs,
+            httpStatus = httpCode,
+            rejectedCount = parsed.rejectedCount
+        )
+    }
+
+    private suspend fun executePostCancellable(
+        connection: HttpURLConnection,
+        apiKey: String,
+        body: String
+    ): Pair<Int, String> = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            runCatching { connection.disconnect() }
+        }
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("x-goog-api-key", apiKey)
+
+            connection.outputStream.use { out ->
+                out.write(body.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+
+            val statusCode = connection.responseCode
+            val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
+            val responseText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            if (cont.isActive) {
+                cont.resume(statusCode to responseText)
+            }
+        } catch (e: IOException) {
+            if (cont.isActive) {
+                throw e
+            }
+        } finally {
+            runCatching { connection.disconnect() }
+        }
+    }
+
+    internal fun buildRequestBodyJson(
+        macroInterests: List<String>,
+        allowPlaceSlot: Boolean
+    ): String {
+        val interestsLine = macroInterests.joinToString(", ")
+        val placeInstruction = if (allowPlaceSlot) {
+            "Puoi usare il segnaposto letterale {place} in al massimo 6 frasi quando ha senso naturale (es. \"vicino a {place}\"). Non inventare mai nomi reali di città."
+        } else {
+            "Non usare alcun segnaposto tra parentesi graffe (non usare {place}) e non menzionare nomi di città."
+        }
+
+        val prompt = buildString {
+            append("Genera esattamente 24 brevi frasi in italiano di positive mind-wandering ")
+            append("(spunti costruttivi, gentili e non giudicanti che invitano a staccare dallo scrolling passivo ")
+            append("e pensare o dedicarsi ad attività offline reali).\n")
+            append("Macro-interessi dell'utente: ").append(interestsLine).append(".\n")
+            append("Distribuzione obbligatoria: 8 frasi con time_slot=\"DAY\" (attività pratiche/all'aperto 08:00-20:00), ")
+            append("8 frasi con time_slot=\"NIGHT\" (riflessioni serene o pianificazione per domani 20:00-08:00), ")
+            append("8 frasi con time_slot=\"ANY\" (valide a qualsiasi ora).\n")
+            append("Vincoli: ogni frase deve essere tra 20 e 140 caratteri, senza markdown, senza virgolette esterne, senza URL. ")
+            append(placeInstruction)
+        }
+
+        val root = JsonObject().apply {
+            add("contents", JsonArray().apply {
+                add(JsonObject().apply {
+                    add("parts", JsonArray().apply {
+                        add(JsonObject().apply {
+                            addProperty("text", prompt)
+                        })
+                    })
+                })
+            })
+            add("generationConfig", JsonObject().apply {
+                addProperty("responseMimeType", "application/json")
+                addProperty("maxOutputTokens", MAX_OUTPUT_TOKENS)
+                add("thinkingConfig", JsonObject().apply {
+                    addProperty("thinkingBudget", 0)
+                })
+                add("responseSchema", buildResponseSchema())
+            })
+        }
+        return gson.toJson(root)
+    }
+
+    private fun buildResponseSchema(): JsonObject {
+        val phraseItemProps = JsonObject().apply {
+            add("text", JsonObject().apply { addProperty("type", "STRING") })
+            add("time_slot", JsonObject().apply {
+                addProperty("type", "STRING")
+                add("enum", JsonArray().apply {
+                    add("DAY")
+                    add("NIGHT")
+                    add("ANY")
+                })
+            })
+            add("topic", JsonObject().apply { addProperty("type", "STRING") })
+        }
+
+        val phraseItemSchema = JsonObject().apply {
+            addProperty("type", "OBJECT")
+            add("properties", phraseItemProps)
+            add("required", JsonArray().apply {
+                add("text")
+                add("time_slot")
+                add("topic")
+            })
+        }
+
+        return JsonObject().apply {
+            addProperty("type", "OBJECT")
+            add("properties", JsonObject().apply {
+                add("phrases", JsonObject().apply {
+                    addProperty("type", "ARRAY")
+                    add("items", phraseItemSchema)
+                })
+            })
+            add("required", JsonArray().apply { add("phrases") })
+        }
+    }
+
+    private fun parseAndValidateResponse(
+        responseBody: String,
+        allowPlaceSlot: Boolean
+    ): ValidationResult? {
+        return try {
+            val root = JsonParser.parseString(responseBody).asJsonObject
+            val candidates = root.getAsJsonArray("candidates") ?: return null
+            if (candidates.size() == 0) return null
+
+            val firstCandidate = candidates[0].asJsonObject
+            val finishReason = firstCandidate.get("finishReason")?.takeIf { !it.isJsonNull }?.asString
+            if (finishReason == "MAX_TOKENS") return null
+
+            val parts = firstCandidate
+                .getAsJsonObject("content")
+                ?.getAsJsonArray("parts")
+                ?: return null
+            if (parts.size() == 0) return null
+
+            val payloadText = parts[0].asJsonObject.get("text")?.asString ?: return null
+            val payloadObj = JsonParser.parseString(payloadText).asJsonObject
+            val phrasesArray = payloadObj.getAsJsonArray("phrases") ?: return null
+
+            val rawList = mutableListOf<RawPhraseCandidate>()
+            for (elem in phrasesArray) {
+                if (!elem.isJsonObject) continue
+                val obj = elem.asJsonObject
+                rawList.add(
+                    RawPhraseCandidate(
+                        text = obj.get("text")?.takeIf { !it.isJsonNull }?.asString,
+                        timeSlot = obj.get("time_slot")?.takeIf { !it.isJsonNull }?.asString,
+                        topic = obj.get("topic")?.takeIf { !it.isJsonNull }?.asString
+                    )
+                )
+            }
+            validator.validate(rawList, allowPlaceSlot = allowPlaceSlot)
+        } catch (_: JsonSyntaxException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
+    private fun logTelemetry(
+        model: String,
+        latencyMs: Long,
+        httpStatus: Int?,
+        accepted: Int,
+        rejected: Int,
+        status: String,
+        apiKey: String
+    ) {
+        val raw = "model=$model latencyMs=$latencyMs httpStatus=$httpStatus accepted=$accepted rejected=$rejected status=$status"
+        logger(redact(raw, apiKey))
+    }
+
+    private fun redact(input: String, secret: String): String {
+        return if (secret.isNotEmpty()) input.replace(secret, "[REDACTED]") else input
+    }
+}

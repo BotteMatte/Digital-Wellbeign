@@ -2,6 +2,7 @@ package com.example.digitalwellbeign.data.repository
 
 import android.net.Uri
 import android.util.Log
+import com.example.digitalwellbeign.data.local.MindWanderingPhraseEntity
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.local.WellbeingDao
@@ -33,6 +34,10 @@ class WellbeingRepository(
      */
     val locationsOfInterest: Flow<List<UserInterestEntity>> = dao.getLocationsOfInterest()
 
+    val cachedPhrases: Flow<List<MindWanderingPhraseEntity>> = dao.getAllCachedPhrases()
+
+    val outcomeCounts: Flow<List<WellbeingDao.OutcomeCountRow>> = dao.getOutcomeCounts()
+
     /**
      * Inserisce una lista di interessi ignorando i duplicati già memorizzati su disco.
      */
@@ -45,6 +50,13 @@ class WellbeingRepository(
      */
     suspend fun clearAllInterests() {
         dao.clearAllInterests()
+    }
+
+    /**
+     * Svuota atomicamente interessi utente e cache delle frasi di positive mind-wandering.
+     */
+    suspend fun clearAllInterestsAndCachedPhrases() {
+        dao.clearAllInterestsAndCachedPhrases()
     }
 
     /**

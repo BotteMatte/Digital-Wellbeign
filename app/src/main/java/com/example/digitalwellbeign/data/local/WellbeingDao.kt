@@ -47,6 +47,17 @@ interface WellbeingDao {
     suspend fun getInterestsCount(): Int
 
     @Query("""
+        SELECT * FROM user_interests
+        WHERE category != 'Luogo di Interesse'
+        ORDER BY extractedAt DESC, topic ASC
+        LIMIT :limit
+    """)
+    suspend fun getTopMacroInterestsOnce(limit: Int = 15): List<UserInterestEntity>
+
+    @Query("SELECT COUNT(*) FROM user_interests WHERE category = 'Luogo di Interesse'")
+    suspend fun getLocationCount(): Int
+
+    @Query("""
         DELETE FROM user_interests 
         WHERE category IN ('Account Seguito', 'Profilo Cercato', 'Ricerca', 'Post Salvato') 
            OR LOWER(category) LIKE '%follow%'
@@ -103,4 +114,45 @@ interface WellbeingDao {
 
     @Query("SELECT * FROM session_metrics WHERE packageName = :packageName ORDER BY startTime DESC")
     fun getSessionMetricsForPackage(packageName: String): Flow<List<SessionMetricEntity>>
+
+    // --- Mind-Wandering Phrases Cache ---
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPhrases(phrases: List<MindWanderingPhraseEntity>)
+
+    @Query("SELECT * FROM mind_wandering_phrases ORDER BY lastShownAt ASC, shownCount ASC, id ASC")
+    fun getAllCachedPhrases(): Flow<List<MindWanderingPhraseEntity>>
+
+    @Query("UPDATE mind_wandering_phrases SET lastShownAt = :shownAt, shownCount = shownCount + 1 WHERE id = :phraseId")
+    suspend fun markPhraseShown(phraseId: Long, shownAt: Long)
+
+    @Query("DELETE FROM mind_wandering_phrases")
+    suspend fun clearCachedPhrases()
+
+    @Transaction
+    suspend fun clearAllInterestsAndCachedPhrases() {
+        clearAllInterests()
+        clearCachedPhrases()
+    }
+
+    @Transaction
+    suspend fun replaceCachedPhrasesIfInterestsExist(phrases: List<MindWanderingPhraseEntity>): Boolean {
+        if (getInterestsCount() <= 0) return false
+        clearCachedPhrases()
+        insertPhrases(phrases)
+        return true
+    }
+
+    // --- Intervention Outcome Telemetry ---
+
+    data class OutcomeCountRow(
+        val outcome: String,
+        val count: Int
+    )
+
+    @Insert
+    suspend fun insertInterventionEvent(event: InterventionEventEntity): Long
+
+    @Query("SELECT outcome, COUNT(*) AS count FROM intervention_events GROUP BY outcome")
+    fun getOutcomeCounts(): Flow<List<OutcomeCountRow>>
 }

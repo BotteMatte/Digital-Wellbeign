@@ -9,22 +9,28 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import com.example.digitalwellbeign.MainActivity
 import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.InterventionEventEntity
+import com.example.digitalwellbeign.data.local.MindWanderingPhraseEntity
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Servizio di accessibilità per lo scraping dinamico dei contenuti su Instagram,
@@ -72,15 +78,34 @@ class InstagramScraperService : AccessibilityService() {
 
     private var overlayController: InstagramOverlayController? = null
     private var onboardingPrefs: OnboardingPreferences? = null
+    private val phraseSelector = PhraseSelector()
 
     private var interestsObserverJob: Job? = null
+    private var phrasesObserverJob: Job? = null
     private var stateObserverJob: Job? = null
 
     private var isScreenOffReceiverRegistered: Boolean = false
     private var isPackageFilterWide: Boolean = false
 
     @Volatile
-    private var cachedTopInterest: UserInterestEntity? = null
+    private var cachedMacroInterests: List<UserInterestEntity> = emptyList()
+
+    @Volatile
+    private var cachedLocations: List<UserInterestEntity> = emptyList()
+
+    @Volatile
+    private var cachedPhrases: List<MindWanderingPhraseEntity> = emptyList()
+
+    @Volatile
+    private var pinnedIntervention: PinnedInterventionState? = null
+
+    private data class PinnedInterventionState(
+        val phrase: SelectedPhrase,
+        val shownAtElapsedMs: Long,
+        val capturedSessionId: Long?,
+        val capturedScore: Double,
+        val outcomeLogged: AtomicBoolean = AtomicBoolean(false)
+    )
 
     @Volatile
     private var isInstagramWindowFocused: Boolean = false
@@ -150,10 +175,26 @@ class InstagramScraperService : AccessibilityService() {
                     .wellbeingDao()
                     .getAllInterests()
                     .collect { list ->
-                        cachedTopInterest = list.firstOrNull()
+                        val (locs, macros) = list.partition { it.category == "Luogo di Interesse" }
+                        cachedMacroInterests = macros
+                        cachedLocations = locs
                         if (list.isNotEmpty()) {
                             hasVerifiedInterests = true
                         }
+                    }
+            } catch (_: Exception) {
+                // Ignora errori di lettura DB durante il teardown
+            }
+        }
+
+        phrasesObserverJob?.cancel()
+        phrasesObserverJob = serviceScope.launch {
+            try {
+                AppDatabase.getDatabase(applicationContext)
+                    .wellbeingDao()
+                    .getAllCachedPhrases()
+                    .collect { phrases ->
+                        cachedPhrases = phrases
                     }
             } catch (_: Exception) {
                 // Ignora errori di lettura DB durante il teardown
@@ -268,16 +309,20 @@ class InstagramScraperService : AccessibilityService() {
                 ActiveSessionTracker.isServiceRunning.value &&
                 !ActiveSessionTracker.isMonitoringPaused.value
 
+            val phase = ActiveSessionTracker.interventionPhase.value
+            val score = ActiveSessionTracker.weightedScrollScore.value
+            val pre = ActiveSessionTracker.preAlertThreshold.value
+            val inter = ActiveSessionTracker.interventionThreshold.value
+
+            if (phase != InterventionPhase.INTERVENTION) {
+                commitExternalDismissIfPinned()
+            }
+
             if (!canShowOverlay) {
                 controller.dismissAll()
                 setPackageFilterWide(false)
                 return@post
             }
-
-            val phase = ActiveSessionTracker.interventionPhase.value
-            val score = ActiveSessionTracker.weightedScrollScore.value
-            val pre = ActiveSessionTracker.preAlertThreshold.value
-            val inter = ActiveSessionTracker.interventionThreshold.value
 
             when (phase) {
                 InterventionPhase.NONE -> {
@@ -293,8 +338,35 @@ class InstagramScraperService : AccessibilityService() {
                 }
 
                 InterventionPhase.INTERVENTION -> {
+                    val activePin = pinnedIntervention ?: run {
+                        val selected = phraseSelector.select(
+                            cachedPhrases = cachedPhrases,
+                            macroInterests = cachedMacroInterests,
+                            locations = cachedLocations
+                        )
+                        val pin = PinnedInterventionState(
+                            phrase = selected,
+                            shownAtElapsedMs = SystemClock.elapsedRealtime(),
+                            capturedSessionId = ActiveSessionTracker.activeSessionId.value,
+                            capturedScore = score
+                        )
+                        pinnedIntervention = pin
+                        val phraseId = selected.phraseId
+                        if (phraseId != null) {
+                            val shownAt = System.currentTimeMillis()
+                            serviceScope.launch {
+                                runCatching {
+                                    AppDatabase.getDatabase(applicationContext)
+                                        .wellbeingDao()
+                                        .markPhraseShown(phraseId, shownAt)
+                                }
+                            }
+                        }
+                        pin
+                    }
+
                     controller.showIntervention(
-                        topInterest = cachedTopInterest,
+                        resolvedPhraseText = activePin.phrase.text,
                         continueScrolls = inter,
                         onExitInstagram = { handleExitInstagramAction() },
                         onContinue = { handleContinueAction() }
@@ -306,6 +378,7 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     private fun handleExitInstagramAction() {
+        recordPinnedOutcome("EXIT")
         isInstagramWindowFocused = false
         contentVisibleSinceTimestamp = 0L
         ActiveSessionTracker.resetInterventionCycle()
@@ -315,10 +388,42 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     private fun handleContinueAction() {
+        recordPinnedOutcome("CONTINUE")
         contentVisibleSinceTimestamp = System.currentTimeMillis()
         ActiveSessionTracker.resetInterventionCycle()
         overlayController?.dismissAll()
         setPackageFilterWide(false)
+    }
+
+    private fun commitExternalDismissIfPinned() {
+        recordPinnedOutcome("DISMISSED_EXTERNAL")
+    }
+
+    private fun recordPinnedOutcome(outcome: String) {
+        val pin = pinnedIntervention ?: return
+        if (!pin.outcomeLogged.compareAndSet(false, true)) return
+        pinnedIntervention = null
+
+        val decisionMs = (SystemClock.elapsedRealtime() - pin.shownAtElapsedMs).coerceAtLeast(0L)
+        val event = InterventionEventEntity(
+            timestamp = System.currentTimeMillis(),
+            sessionId = pin.capturedSessionId,
+            outcome = outcome,
+            phraseId = pin.phrase.phraseId,
+            phraseSource = pin.phrase.phraseSource,
+            timeSlot = pin.phrase.timeSlot,
+            weightedScrollScore = pin.capturedScore,
+            timeToDecisionMs = decisionMs
+        )
+        serviceScope.launch {
+            withContext(NonCancellable) {
+                runCatching {
+                    AppDatabase.getDatabase(applicationContext)
+                        .wellbeingDao()
+                        .insertInterventionEvent(event)
+                }
+            }
+        }
     }
 
     /**
@@ -455,6 +560,7 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        commitExternalDismissIfPinned()
         isInstagramWindowFocused = false
         contentVisibleSinceTimestamp = 0L
         overlayController?.dismissAll()
@@ -464,6 +570,7 @@ class InstagramScraperService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        commitExternalDismissIfPinned()
         isInstagramWindowFocused = false
         contentVisibleSinceTimestamp = 0L
         overlayController?.dismissAll()

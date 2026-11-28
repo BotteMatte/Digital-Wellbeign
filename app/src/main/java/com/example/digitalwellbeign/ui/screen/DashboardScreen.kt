@@ -36,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -53,9 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.telemetry.InterventionPhase
@@ -99,6 +102,13 @@ fun DashboardScreen(
     val interventionThreshold by viewModel.interventionThreshold.collectAsStateWithLifecycle()
     val interventionPhase by viewModel.interventionPhase.collectAsStateWithLifecycle()
     val forceDashboardMode by viewModel.forceDashboardMode.collectAsStateWithLifecycle()
+
+    // Stato Mind-Wandering AI (BYOK) & Telemetria Esiti
+    val hasUserByokKey by viewModel.hasUserByokKey.collectAsStateWithLifecycle()
+    val isGeminiConfigured by viewModel.isGeminiConfigured.collectAsStateWithLifecycle()
+    val phrasePoolCounts by viewModel.phrasePoolCounts.collectAsStateWithLifecycle()
+    val interventionStats by viewModel.interventionStats.collectAsStateWithLifecycle()
+    val phraseWorkState by viewModel.phraseWorkState.collectAsStateWithLifecycle()
 
     // Launcher per impostazioni Servizi di Accessibilità
     val accessibilitySettingsLauncher = rememberLauncherForActivityResult(
@@ -293,7 +303,11 @@ fun DashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Tutti i dati risiedono esclusivamente nel database Room locale del dispositivo.",
+                            text = if (isGeminiConfigured) {
+                                "Archivio GDPR, luoghi e telemetria restano in Room locale; solo i macro-interessi vengono inviati a Gemini (BYOK) per generare le frasi."
+                            } else {
+                                "Tutti i dati risiedono esclusivamente nel database Room locale del dispositivo."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
@@ -932,6 +946,130 @@ fun DashboardScreen(
                             steps = 0,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+
+                // --- CARD: MIND-WANDERING AI (BYOK) & ESITI INTERVENTI ---
+                var isByokExpanded by remember { mutableStateOf(false) }
+                var apiKeyInput by remember { mutableStateOf("") }
+                val isPhraseJobBusy = phraseWorkState == WorkInfo.State.ENQUEUED ||
+                    phraseWorkState == WorkInfo.State.RUNNING
+                val byokStatusLabel = when {
+                    hasUserByokKey -> "Chiave BYOK configurata"
+                    isGeminiConfigured -> "Chiave debug attiva"
+                    else -> "Modalità offline"
+                }
+                val byokBadgeBg = when {
+                    isGeminiConfigured -> Color(0xFFE8F5E9)
+                    else -> Color(0xFFFFF8E1)
+                }
+                val byokBadgeFg = when {
+                    isGeminiConfigured -> Color(0xFF2E7D32)
+                    else -> Color(0xFFE65100)
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isByokExpanded = !isByokExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mind-Wandering AI (BYOK)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Pool: ${phrasePoolCounts.day} Giorno · ${phrasePoolCounts.night} Notte · ${phrasePoolCounts.any} Sempre",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = byokBadgeBg
+                            ) {
+                                Text(
+                                    text = byokStatusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = byokBadgeFg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = "Esiti Fase 2: ${interventionStats.exitCount} Uscite · ${interventionStats.continueCount} Continua · ${interventionStats.externalDismissCount} Chiusure esterne",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+
+                        if (isByokExpanded) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Quando salvi una chiave Gemini (BYOK), solo i macro-interessi vengono inviati a Google Gemini per generare le frasi; i luoghi restano esclusivamente sul dispositivo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = apiKeyInput,
+                                onValueChange = { apiKeyInput = it },
+                                label = { Text("Gemini API Key (BYOK)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.saveGeminiApiKey(apiKeyInput)
+                                        apiKeyInput = ""
+                                    },
+                                    enabled = apiKeyInput.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Salva chiave")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.clearGeminiApiKey()
+                                        apiKeyInput = ""
+                                    },
+                                    enabled = hasUserByokKey,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Rimuovi")
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { viewModel.triggerPhraseRefresh() },
+                                enabled = isGeminiConfigured && interests.isNotEmpty() && !isPhraseJobBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isPhraseJobBusy) "Generazione frasi in corso..." else "Rigenera frasi")
+                            }
+                        }
                     }
                 }
 

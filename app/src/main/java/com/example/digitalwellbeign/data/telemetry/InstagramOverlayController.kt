@@ -1,35 +1,46 @@
 package com.example.digitalwellbeign.data.telemetry
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.example.digitalwellbeign.data.local.UserInterestEntity
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.ceil
 
 /**
  * Controller dedicato al ciclo di vita degli overlay `TYPE_ACCESSIBILITY_OVERLAY` su Instagram:
  * - Fase 1 (Pre-allerta): [EdgeVignetteView] non interattiva ai bordi dello schermo.
  * - Fase 2 (Intervento): modale bloccante con blur nativo Android 12+ (fallback scrim scuro),
- *   blocco del tasto/gesto Indietro su API 26–36, prompt calibrato sul top interest e bottoni di scelta.
+ *   blocco del tasto/gesto Indietro su API 26–36, frase di positive mind-wandering in [ScrollView],
+ *   pulsante immediato `"Esco da Instagram"` e frizione singola (2.5 s press-and-hold monotonico,
+ *   o countdown 2.5 s + tap standard per TalkBack/click accessibile) su `"Continua"`.
  */
 class InstagramOverlayController(
     private val service: AccessibilityService
@@ -44,12 +55,18 @@ class InstagramOverlayController(
         private const val CARD_BG_COLOR = 0xFF1E1E24.toInt()
         private const val PRIMARY_BUTTON_COLOR = 0xFFD32F2F.toInt()
         private const val SECONDARY_BUTTON_COLOR = 0xFF37474F.toInt()
-        private const val TEXT_SECONDARY_COLOR = 0xFFE0E0E0.toInt()
-        private const val LOCATION_CATEGORY = "Luogo di Interesse"
+        private const val SECONDARY_BUTTON_FILL_COLOR = 0xFF546E7A.toInt()
+        private const val TEXT_PHRASE_COLOR = 0xFFF5F5F7.toInt()
+        private const val TEXT_SUBTITLE_COLOR = 0xFFB0BEC5.toInt()
+        private const val TICK_INTERVAL_MS = 50L
+        private const val MAX_CLIP_LEVEL = 10_000
     }
 
     private val windowManager: WindowManager by lazy {
         service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    }
+    private val accessibilityManager: AccessibilityManager? by lazy {
+        service.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
     }
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -57,6 +74,7 @@ class InstagramOverlayController(
     private var preAlertParams: WindowManager.LayoutParams? = null
     private var lastPreAlertBlurRadius: Int = -1
     private var interventionView: View? = null
+    private var activeCleanup: (() -> Unit)? = null
 
     val isOverlayAttached: Boolean
         get() = preAlertView != null || interventionView != null
@@ -136,7 +154,7 @@ class InstagramOverlayController(
      * Idempotente se la modale è già visibile.
      */
     fun showIntervention(
-        topInterest: UserInterestEntity?,
+        resolvedPhraseText: String,
         continueScrolls: Int,
         onExitInstagram: () -> Unit,
         onContinue: () -> Unit
@@ -167,7 +185,7 @@ class InstagramOverlayController(
 
             val root = buildInterventionView(
                 useNativeBlur = useNativeBlur,
-                topInterest = topInterest,
+                resolvedPhraseText = resolvedPhraseText,
                 continueScrolls = continueScrolls,
                 onExitInstagram = onExitInstagram,
                 onContinue = onContinue
@@ -178,6 +196,8 @@ class InstagramOverlayController(
                 interventionView = root
                 root.requestFocus()
             } catch (_: RuntimeException) {
+                activeCleanup?.invoke()
+                activeCleanup = null
                 interventionView = null
             }
         }
@@ -208,6 +228,8 @@ class InstagramOverlayController(
     }
 
     private fun detachInterventionLocked() {
+        activeCleanup?.invoke()
+        activeCleanup = null
         val view = interventionView ?: return
         interventionView = null
         try {
@@ -219,14 +241,29 @@ class InstagramOverlayController(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildInterventionView(
         useNativeBlur: Boolean,
-        topInterest: UserInterestEntity?,
+        resolvedPhraseText: String,
         continueScrolls: Int,
         onExitInstagram: () -> Unit,
         onContinue: () -> Unit
     ): View {
-        val root = InterventionRootFrameLayout(service).apply {
+        val actionFired = AtomicBoolean(false)
+        val holdController = HoldToContinueController(HoldToContinueController.HOLD_DURATION_MS)
+        var progressAnimator: ValueAnimator? = null
+        var tickRunnable: Runnable? = null
+        var lastAnnouncedSec = -1
+
+        val cancelTimersAndAnimators: () -> Unit = {
+            tickRunnable?.let { mainHandler.removeCallbacks(it) }
+            tickRunnable = null
+            progressAnimator?.cancel()
+            progressAnimator = null
+        }
+        activeCleanup = cancelTimersAndAnimators
+
+        val root = InterventionRootFrameLayout(service, onDetachCleanup = cancelTimersAndAnimators).apply {
             setBackgroundColor(if (useNativeBlur) BLUR_TINT_COLOR else FALLBACK_SCRIM_COLOR)
             isClickable = true
             isFocusable = true
@@ -255,6 +292,11 @@ class InstagramOverlayController(
             insets
         }
 
+        val scrollView = ScrollView(service).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
+
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -270,40 +312,205 @@ class InstagramOverlayController(
 
         val titleView = TextView(service).apply {
             text = "Pausa Digital Wellbeing"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextColor(TEXT_SUBTITLE_COLOR)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
 
-        val bodyText = when {
-            topInterest == null ->
-                "Stai scorrendo da un po'. Vuoi prenderti una pausa da Instagram?"
-            topInterest.category == LOCATION_CATEGORY ->
-                "Stai scorrendo molto: che ne dici di una pausa o un'attività legata a ${topInterest.topic}?"
-            else ->
-                "Stai scorrendo molto: invece del feed, potresti dedicarti a ${topInterest.topic}."
-        }
-
-        val bodyView = TextView(service).apply {
-            text = bodyText
-            setTextColor(TEXT_SECONDARY_COLOR)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        val phraseView = TextView(service).apply {
+            text = resolvedPhraseText
+            setTextColor(TEXT_PHRASE_COLOR)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setLineSpacing(dp(3).toFloat(), 1f)
+            setLineSpacing(dp(4).toFloat(), 1.05f)
         }
 
         val exitButton = createStyledButton(
             label = "Esco da Instagram",
-            backgroundColor = PRIMARY_BUTTON_COLOR,
-            onClick = onExitInstagram
-        )
+            backgroundColor = PRIMARY_BUTTON_COLOR
+        ) {
+            if (actionFired.compareAndSet(false, true)) {
+                cancelTimersAndAnimators()
+                onExitInstagram()
+            }
+        }
 
-        val continueButton = createStyledButton(
-            label = "Continua per altri $continueScrolls scroll",
-            backgroundColor = SECONDARY_BUTTON_COLOR,
-            onClick = onContinue
-        )
+        val holdDefaultLabel = "Tieni premuto per continuare (+$continueScrolls scroll)"
+        val cornerPx = dp(12).toFloat()
+        val baseDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerPx
+            setColor(SECONDARY_BUTTON_COLOR)
+        }
+        val fillShape = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerPx
+            setColor(SECONDARY_BUTTON_FILL_COLOR)
+        }
+        val clipFillDrawable = ClipDrawable(fillShape, Gravity.START, ClipDrawable.HORIZONTAL).apply {
+            level = 0
+        }
+        val continueBg = LayerDrawable(arrayOf(baseDrawable, clipFillDrawable))
+
+        val isTouchExploration = accessibilityManager?.isTouchExplorationEnabled == true
+
+        val continueButton = Button(service).apply {
+            text = if (isTouchExploration) "Attendi 3s per continuare..." else holdDefaultLabel
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            val vPad = dp(12)
+            val hPad = dp(16)
+            setPadding(hPad, vPad, hPad, vPad)
+            background = continueBg
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+
+        fun fireContinueOnce() {
+            if (actionFired.compareAndSet(false, true)) {
+                cancelTimersAndAnimators()
+                onContinue()
+            }
+        }
+
+        fun resetHoldVisuals() {
+            cancelTimersAndAnimators()
+            holdController.onPressReleaseOrCancel()
+            clipFillDrawable.level = 0
+            continueButton.text = holdDefaultLabel
+        }
+
+        fun startAssistiveCountdown() {
+            cancelTimersAndAnimators()
+            holdController.onAssistiveStart(SystemClock.uptimeMillis())
+            lastAnnouncedSec = -1
+
+            val runnable = object : Runnable {
+                override fun run() {
+                    if (actionFired.get()) return
+                    when (val state = holdController.onTick(SystemClock.uptimeMillis())) {
+                        is HoldToContinueController.HoldUiState.Countdown -> {
+                            val sec = ceil(state.remainingMs / 1000.0).toInt().coerceAtLeast(1)
+                            val frac = 1f - (state.remainingMs.toFloat() / HoldToContinueController.HOLD_DURATION_MS.toFloat())
+                            clipFillDrawable.level = (frac * MAX_CLIP_LEVEL).toInt().coerceIn(0, MAX_CLIP_LEVEL)
+                            if (sec != lastAnnouncedSec) {
+                                lastAnnouncedSec = sec
+                                continueButton.text = "Attendi ${sec}s per continuare..."
+                            }
+                            mainHandler.postDelayed(this, TICK_INTERVAL_MS)
+                        }
+                        is HoldToContinueController.HoldUiState.ReadyTap -> {
+                            clipFillDrawable.level = MAX_CLIP_LEVEL
+                            continueButton.text = "Tocca per continuare (+$continueScrolls scroll)"
+                            tickRunnable = null
+                        }
+                        is HoldToContinueController.HoldUiState.Completed -> {
+                            fireContinueOnce()
+                        }
+                        else -> {
+                            tickRunnable = null
+                        }
+                    }
+                }
+            }
+            tickRunnable = runnable
+            mainHandler.post(runnable)
+        }
+
+        if (isTouchExploration) {
+            startAssistiveCountdown()
+        }
+
+        // Standard click / TalkBack / Switch Access / Voice Access / Keyboard activation path
+        continueButton.setOnClickListener {
+            if (actionFired.get()) return@setOnClickListener
+            val state = holdController.onAssistiveTap(SystemClock.uptimeMillis())
+            when (state) {
+                is HoldToContinueController.HoldUiState.Completed -> fireContinueOnce()
+                is HoldToContinueController.HoldUiState.Countdown -> {
+                    if (tickRunnable == null) {
+                        startAssistiveCountdown()
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        // Standard touch press-and-hold path (bypassed when TalkBack touch exploration is active)
+        continueButton.setOnTouchListener { v, event ->
+            if (accessibilityManager?.isTouchExplorationEnabled == true) {
+                return@setOnTouchListener false
+            }
+            if (actionFired.get()) return@setOnTouchListener true
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    cancelTimersAndAnimators()
+                    holdController.onPressDown(SystemClock.uptimeMillis())
+                    continueButton.text = "Continua a tenere premuto..."
+
+                    // Visual-only smooth fill; completion is strictly gated by monotonic uptimeMillis
+                    progressAnimator = ValueAnimator.ofInt(0, MAX_CLIP_LEVEL).apply {
+                        duration = HoldToContinueController.HOLD_DURATION_MS
+                        addUpdateListener { anim ->
+                            if (holdController.currentState is HoldToContinueController.HoldUiState.Holding) {
+                                clipFillDrawable.level = anim.animatedValue as Int
+                            }
+                        }
+                        start()
+                    }
+
+                    val runnable = object : Runnable {
+                        override fun run() {
+                            if (actionFired.get()) return
+                            when (val st = holdController.onTick(SystemClock.uptimeMillis())) {
+                                is HoldToContinueController.HoldUiState.Completed -> {
+                                    clipFillDrawable.level = MAX_CLIP_LEVEL
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    fireContinueOnce()
+                                }
+                                is HoldToContinueController.HoldUiState.Holding -> {
+                                    // Keep progress accurate even when ANIMATOR_DURATION_SCALE == 0
+                                    clipFillDrawable.level = (st.progress * MAX_CLIP_LEVEL).toInt().coerceIn(0, MAX_CLIP_LEVEL)
+                                    mainHandler.postDelayed(this, TICK_INTERVAL_MS)
+                                }
+                                else -> {
+                                    tickRunnable = null
+                                }
+                            }
+                        }
+                    }
+                    tickRunnable = runnable
+                    mainHandler.postDelayed(runnable, TICK_INTERVAL_MS)
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val inside = event.x in 0f..v.width.toFloat() && event.y in 0f..v.height.toFloat()
+                    if (!inside && holdController.currentState is HoldToContinueController.HoldUiState.Holding) {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        resetHoldVisuals()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (holdController.currentState is HoldToContinueController.HoldUiState.Holding) {
+                        resetHoldVisuals()
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
 
         card.addView(
             titleView,
@@ -313,13 +520,13 @@ class InstagramOverlayController(
             )
         )
         card.addView(
-            bodyView,
+            phraseView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(14)
-                bottomMargin = dp(22)
+                topMargin = dp(12)
+                bottomMargin = dp(24)
             }
         )
         card.addView(
@@ -339,8 +546,16 @@ class InstagramOverlayController(
             }
         )
 
-        root.addView(
+        scrollView.addView(
             card,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            scrollView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -400,11 +615,13 @@ class InstagramOverlayController(
         ).toInt()
 
     /**
-     * Contenitore radice della modale che blocca il tasto/gesto Indietro su API 26–36:
-     * - Consuma `KeyEvent.KEYCODE_BACK` in `dispatchKeyEvent` incondizionatamente su tutte le API.
-     * - Registra un [OnBackInvokedCallback] con [OnBackInvokedDispatcher.PRIORITY_OVERLAY] su API 33+.
+     * Contenitore radice della modale che blocca il tasto/gesto Indietro su API 26–36
+     * e garantisce la cancellazione di timer/animator su `onDetachedFromWindow`.
      */
-    private class InterventionRootFrameLayout(context: Context) : FrameLayout(context) {
+    private class InterventionRootFrameLayout(
+        context: Context,
+        private val onDetachCleanup: () -> Unit
+    ) : FrameLayout(context) {
 
         private var backInvokedCallback: OnBackInvokedCallback? = null
 
@@ -431,6 +648,7 @@ class InstagramOverlayController(
         }
 
         override fun onDetachedFromWindow() {
+            onDetachCleanup()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 backInvokedCallback?.let { callback ->
                     findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
