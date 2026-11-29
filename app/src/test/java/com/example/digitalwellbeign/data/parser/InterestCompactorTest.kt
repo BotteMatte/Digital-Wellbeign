@@ -164,6 +164,7 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
 
         // 1. I macro-interessi Ciclismo e Cycling devono essere al 1° e 2° posto assoluto!
         val top2 = macroInterests.take(2).map { it.topic }
@@ -188,10 +189,11 @@ class InterestCompactorTest {
         // 3. I composti #roadcycling, #indoorcycling, #gravelcycling sono confluiti in Cycling
         assertEquals(1, macroInterests.count { it.topic.contains("Cycling", ignoreCase = true) })
 
-        // 4. Località in fondo con Bologna prima di Firenze
-        assertEquals(2, locations.size)
+        // 4. Solo Bologna (profile_based_in) in Luogo di Interesse; Firenze in Luogo Secondario
+        assertEquals(1, locations.size)
         assertEquals("Bologna", locations[0].topic)
-        assertEquals("Firenze", locations[1].topic)
+        assertEquals(1, secondaryLocations.size)
+        assertEquals("Firenze", secondaryLocations[0].topic)
     }
 
     @Test
@@ -230,6 +232,7 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
 
         // 1. I veri macro-interessi Bike e Ciclismo devono essere al 1° e 2° posto!
         val top2 = macroInterests.take(2).map { it.topic }
@@ -245,9 +248,12 @@ class InterestCompactorTest {
         assertTrue(macroInterests.none { it.topic.equals("Blackfriday", ignoreCase = true) })
         assertTrue(macroInterests.none { it.topic.equals("Saldi", ignoreCase = true) })
 
-        // 3. Le città rimangono correttamente isolate in fondo come Luogo di Interesse, con Rimini al 1° posto
-        assertEquals(3, locations.size)
+        // 3. Rimini (profile_based_in) è l'unica città attiva; Bologna e Modena restano in Luogo Secondario
+        assertEquals(1, locations.size)
         assertEquals("Rimini", locations.first().topic)
+        assertEquals(2, secondaryLocations.size)
+        assertTrue(secondaryLocations.any { it.topic == "Bologna" })
+        assertTrue(secondaryLocations.any { it.topic == "Modena" })
     }
 
     @Test
@@ -295,6 +301,7 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
 
         // 1. Nonostante 12 inserzionisti passivi diversi su interiordesign/supplychain/innovazione,
         //    i veri interessi attivi (Cycling e Ciclismo) devono dominare al 1° e 2° posto!
@@ -319,9 +326,11 @@ class InterestCompactorTest {
         assertTrue(macroInterests.none { it.topic.equals("Beaucastel", ignoreCase = true) })
         assertTrue(macroInterests.none { it.topic.equals("Familleperrin", ignoreCase = true) })
 
-        // 3. Le città sono normalizzate pulitamente senza regione/stato nel bucket Luogo di Interesse
+        // 3. Rimini (profile_based_in) è l'unica città attiva; le altre sono salvate come Luogo Secondario
+        assertEquals(1, locations.size)
         assertEquals("Rimini", locations.first().topic)
-        assertTrue(locations.any { it.topic == "Bologna" })
+        assertTrue(secondaryLocations.any { it.topic == "Bologna" })
+        assertTrue(locations.size + secondaryLocations.size <= InterestCompactor.MAX_LOCATIONS)
     }
 
     @Test
@@ -423,12 +432,14 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
 
-        // 1. Taglio Top-K: max 15 Macro-Interessi + max 5 Località
+        // 1. Taglio Top-K: max 15 Macro-Interessi + 1 primaria + secondarie fino a MAX_LOCATIONS (5)
         assertEquals(InterestCompactor.MAX_MACRO_INTERESTS, macroInterests.size)
         assertEquals(15, macroInterests.size)
-        assertEquals(InterestCompactor.MAX_LOCATIONS, locations.size)
+        assertEquals(1, locations.size)
         assertEquals("Milano", locations.first().topic)
+        assertEquals(InterestCompactor.MAX_LOCATIONS, locations.size + secondaryLocations.size)
 
         // 2. Gaming e Fotografia ai primi posti assoluti
         val top2 = macroInterests.take(2).map { it.topic }
@@ -607,6 +618,7 @@ class InterestCompactorTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(out.toByteArray()))
         val macroInterests = result.filter { it.category == InterestCompactor.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
 
         // Book (da bookstagram/booktok/bookrecs/bookrecommendations), Travel (da collezione + salvati + Vedi altro + like) e Ricette devono emergere!
         assertTrue("Expected Book in macroInterests: $macroInterests", macroInterests.any { it.topic == "Book" })
@@ -617,9 +629,28 @@ class InterestCompactorTest {
         assertTrue(macroInterests.none { it.topic.equals("Crypto", ignoreCase = true) })
         assertTrue(macroInterests.none { it.topic.equals("Padova", ignoreCase = true) })
 
-        // Città primaria da profile_based_in (Meta 2026) estratta correttamente!
-        assertTrue(locations.isNotEmpty())
+        // Città primaria da profile_based_in (Meta 2026) estratta come unica attiva; area salvata come secondaria
+        assertEquals(1, locations.size)
         assertEquals("San Mauro Pascoli", locations.first().topic)
+        assertTrue(secondaryLocations.any { it.topic == "Emilia Romagna" })
+    }
+
+    @Test
+    fun testWithoutProfileBasedIn_NoActiveCityButSecondaryCitiesPersisted() {
+        val zipBytes = buildSimulatedGdprZip(
+            wordSearches = listOf("ciclismo"),
+            locations = listOf("Firenze", "Bologna"),
+            profileBasedIn = null
+        )
+
+        val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytes))
+        val locations = result.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == InterestCompactor.CATEGORY_SECONDARY_LOCATION }
+
+        assertTrue("Expected no active Luogo di Interesse without profile_based_in", locations.isEmpty())
+        assertEquals(2, secondaryLocations.size)
+        assertTrue(secondaryLocations.any { it.topic == "Firenze" })
+        assertTrue(secondaryLocations.any { it.topic == "Bologna" })
     }
 
     @Test

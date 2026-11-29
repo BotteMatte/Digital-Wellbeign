@@ -20,6 +20,7 @@ import com.example.digitalwellbeign.data.local.InterventionEventEntity
 import com.example.digitalwellbeign.data.local.MindWanderingPhraseEntity
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.UserInterestEntity
+import com.example.digitalwellbeign.data.parser.InterestCompactor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -175,7 +176,11 @@ class InstagramScraperService : AccessibilityService() {
                     .wellbeingDao()
                     .getAllInterests()
                     .collect { list ->
-                        val (locs, macros) = list.partition { it.category == "Luogo di Interesse" }
+                        val locs = list.filter { it.category == InterestCompactor.CATEGORY_LOCATION }
+                        val macros = list.filter {
+                            it.category != InterestCompactor.CATEGORY_LOCATION &&
+                                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+                        }
                         cachedMacroInterests = macros
                         cachedLocations = locs
                         if (list.isNotEmpty()) {

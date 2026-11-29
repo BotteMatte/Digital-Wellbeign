@@ -53,6 +53,7 @@ class GdprZipParser(
         const val CATEGORY_ACCOUNT_SEGUITO = InterestCompactor.CATEGORY_ACCOUNT_SEGUITO
         const val CATEGORY_BRAND = InterestCompactor.CATEGORY_BRAND
         const val CATEGORY_LOCATION = InterestCompactor.CATEGORY_LOCATION
+        const val CATEGORY_SECONDARY_LOCATION = InterestCompactor.CATEGORY_SECONDARY_LOCATION
 
         internal const val MAX_LIKED_POSTS_TO_STREAM = 1_500
         internal const val MAX_POSTS_PER_KIND = 5_000
@@ -1127,6 +1128,7 @@ class GdprZipParser(
         isPrimaryLocation: Boolean
     ) {
         val primaryWeight = if (isPrimaryLocation) 5 else 2
+        val targetCategory = if (isPrimaryLocation) CATEGORY_LOCATION else CATEGORY_SECONDARY_LOCATION
         var foundMeta2026 = false
 
         fun walkLocations(el: JsonElement) {
@@ -1139,14 +1141,14 @@ class GdprZipParser(
 
                     if (label == "città" || label == "citta" || label == "city") {
                         obj.getStringOrNull("value")?.let {
-                            results.add(RawInterestItem(CATEGORY_LOCATION, it, weightOverride = primaryWeight))
+                            results.add(RawInterestItem(targetCategory, it, weightOverride = primaryWeight))
                             foundMeta2026 = true
                         }
                         return
                     }
                     if (label == "area" || label == "region" || label == "regione") {
                         obj.getStringOrNull("value")?.let {
-                            results.add(RawInterestItem(CATEGORY_LOCATION, it, weightOverride = 1))
+                            results.add(RawInterestItem(CATEGORY_SECONDARY_LOCATION, it, weightOverride = 1))
                             foundMeta2026 = true
                         }
                         return
@@ -1156,11 +1158,11 @@ class GdprZipParser(
                         for (vecItem in obj.getAsJsonArray("vec")) {
                             if (vecItem.isJsonObject) {
                                 vecItem.asJsonObject.getStringOrNull("value")?.let {
-                                    results.add(RawInterestItem(CATEGORY_LOCATION, it, weightOverride = primaryWeight))
+                                    results.add(RawInterestItem(targetCategory, it, weightOverride = primaryWeight))
                                     foundMeta2026 = true
                                 }
                             } else if (vecItem.isJsonPrimitive && vecItem.asJsonPrimitive.isString) {
-                                results.add(RawInterestItem(CATEGORY_LOCATION, vecItem.asString, weightOverride = primaryWeight))
+                                results.add(RawInterestItem(targetCategory, vecItem.asString, weightOverride = primaryWeight))
                                 foundMeta2026 = true
                             }
                         }
@@ -1178,7 +1180,7 @@ class GdprZipParser(
         walkLocations(root)
 
         if (!foundMeta2026) {
-            parseStructuredItems(root, CATEGORY_LOCATION, primaryWeight, isExplicitMetaTopic = false, results)
+            parseStructuredItems(root, targetCategory, primaryWeight, isExplicitMetaTopic = false, results)
         }
     }
 

@@ -25,6 +25,7 @@ interface WellbeingDao {
      */
     @Query("""
         SELECT * FROM user_interests 
+        WHERE category != 'Luogo Secondario'
         ORDER BY 
             CASE WHEN category = 'Luogo di Interesse' THEN 1 ELSE 0 END ASC,
             extractedAt DESC,
@@ -48,7 +49,7 @@ interface WellbeingDao {
 
     @Query("""
         SELECT * FROM user_interests
-        WHERE category != 'Luogo di Interesse'
+        WHERE category NOT IN ('Luogo di Interesse', 'Luogo Secondario')
         ORDER BY extractedAt DESC, topic ASC
         LIMIT :limit
     """)

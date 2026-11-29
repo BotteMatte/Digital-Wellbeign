@@ -366,6 +366,7 @@ class GdprZipParserTest {
         val result = parser.parseInterestsFromStream(ByteArrayInputStream(zipBytesOut.toByteArray()))
         val macroInterests = result.filter { it.category == GdprZipParser.CATEGORY_MACRO_INTEREST }
         val locations = result.filter { it.category == GdprZipParser.CATEGORY_LOCATION }
+        val secondaryLocations = result.filter { it.category == GdprZipParser.CATEGORY_SECONDARY_LOCATION }
 
         // 1. Fotografia è il Macro-Interesse #1 grazie alla propagazione da Nikon + Canon e co-occorrenza multi-brand!
         assertEquals("Fotografia", macroInterests.first().topic)
@@ -383,10 +384,11 @@ class GdprZipParserTest {
         assertTrue(result.none { it.topic.contains("Wi-Fi", ignoreCase = true) })
         assertTrue(result.none { it.topic.contains("Centro Assistenza", ignoreCase = true) })
 
-        // 5. Luoghi di interesse in fondo con Bologna al 1° posto
-        assertEquals(2, locations.size)
+        // 5. Solo la città da profile_based_in è in Luogo di Interesse; le altre restano in Luogo Secondario
+        assertEquals(1, locations.size)
         assertEquals("Bologna", locations[0].topic)
-        assertEquals("Firenze", locations[1].topic)
+        assertEquals(1, secondaryLocations.size)
+        assertEquals("Firenze", secondaryLocations[0].topic)
     }
 
     @Test

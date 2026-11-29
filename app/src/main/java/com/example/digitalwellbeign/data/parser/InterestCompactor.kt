@@ -61,8 +61,10 @@ class InterestCompactor {
         const val CATEGORY_LIKED_CREATOR = "Creator Piaciuto"
         const val CATEGORY_BRAND = "Brand & Inserzionisti"
         const val CATEGORY_LOCATION = "Luogo di Interesse"
+        const val CATEGORY_SECONDARY_LOCATION = "Luogo Secondario"
 
         const val MAX_MACRO_INTERESTS = 15
+        const val MAX_PRIMARY_LOCATIONS = 1
         const val MAX_LOCATIONS = 5
         const val CROSS_SOURCE_BONUS_PER_EXTRA_CATEGORY = 3
         const val ACTIVE_OWNER_DIVERSITY_BONUS = 6
@@ -392,6 +394,7 @@ class InterestCompactor {
         val topicBuckets = mutableMapOf<String, MacroClusterAccumulator>()
         val topicCollapsedIndex = mutableMapOf<String, String>()
         val locationBuckets = mutableMapOf<String, MacroClusterAccumulator>()
+        val secondaryLocationBuckets = mutableMapOf<String, MacroClusterAccumulator>()
         val categoryMinTs = mutableMapOf<String, Long>()
         val categoryMaxTs = mutableMapOf<String, Long>()
         var globalMinTs = Long.MAX_VALUE
@@ -406,7 +409,7 @@ class InterestCompactor {
             val canonicalCat = resolveCanonicalCategory(raw.category) ?: continue
 
             when {
-                canonicalCat == CATEGORY_LOCATION -> {
+                canonicalCat == CATEGORY_LOCATION || canonicalCat == CATEGORY_SECONDARY_LOCATION -> {
                     // Estrae eventuali segmenti geografici secondari (es. "Bologna, Emilia-Romagna, Italy" -> "bologna", "emilia romagna")
                     extractAllLocationKeys(raw.rawTopic).forEach { extraLocationKeys.add(it) }
 
@@ -414,7 +417,12 @@ class InterestCompactor {
                     val locKey = toAccentFreeKey(locDisplay)
                     if (locKey.length < 3) continue
                     val weight = raw.weightOverride ?: 2
-                    val existing = locationBuckets[locKey]
+                    val targetBuckets = if (canonicalCat == CATEGORY_LOCATION) {
+                        locationBuckets
+                    } else {
+                        secondaryLocationBuckets
+                    }
+                    val existing = targetBuckets[locKey]
                     if (existing != null) {
                         existing.baseScore += weight
                         existing.occurrences += 1
@@ -423,7 +431,7 @@ class InterestCompactor {
                             existing.hasAccents = true
                         }
                     } else {
-                        locationBuckets[locKey] = MacroClusterAccumulator(
+                        targetBuckets[locKey] = MacroClusterAccumulator(
                             clusterKey = locKey,
                             collapsedKey = locKey.replace(" ", ""),
                             displayTopic = locDisplay,
@@ -550,7 +558,7 @@ class InterestCompactor {
         // Chiavi geografiche note dell'utente (da locations_of_interest.json e profile_based_in.json):
         // usate per il Location Cross-Filter affinché le città (es. Bologna, Rimini, Modena, Cesena)
         // non invadano mai la classifica dei Macro-Interessi né il Token Voting.
-        val knownLocationKeys = locationBuckets.keys + extraLocationKeys
+        val knownLocationKeys = locationBuckets.keys + secondaryLocationBuckets.keys + extraLocationKeys
 
         // --- FASE 2: CROSS-ENTITY TOKEN VOTING (solo da entità ad alta intenzionalità, escluse le città) ---
         val tokenSupportMap = computeCrossEntityTokenVoting(
@@ -912,23 +920,29 @@ class InterestCompactor {
             }
         }
 
-        // Deduplicazione per prefisso nel bucket geografico "Luogo di Interesse"
-        val sortedLocations = locationBuckets.values.sortedWith(
-            compareBy<MacroClusterAccumulator> { it.clusterKey.length }.thenBy { it.clusterKey }
-        )
-        val mergedLocations = mutableListOf<MacroClusterAccumulator>()
-        for (loc in sortedLocations) {
-            val targetLoc = mergedLocations.firstOrNull { existing ->
-                existing.clusterKey == loc.clusterKey ||
-                        (existing.clusterKey.length >= 3 && loc.clusterKey.startsWith("${existing.clusterKey} "))
+        // Deduplicazione per prefisso nei bucket geografici (primario da profile_based_in vs secondari)
+        fun mergeLocationBucket(buckets: Map<String, MacroClusterAccumulator>): List<MacroClusterAccumulator> {
+            val sorted = buckets.values.sortedWith(
+                compareBy<MacroClusterAccumulator> { it.clusterKey.length }.thenBy { it.clusterKey }
+            )
+            val merged = mutableListOf<MacroClusterAccumulator>()
+            for (loc in sorted) {
+                val targetLoc = merged.firstOrNull { existing ->
+                    existing.clusterKey == loc.clusterKey ||
+                            (existing.clusterKey.length >= 3 && loc.clusterKey.startsWith("${existing.clusterKey} "))
+                }
+                if (targetLoc != null) {
+                    targetLoc.baseScore += loc.baseScore
+                    targetLoc.occurrences += loc.occurrences
+                } else {
+                    merged.add(loc)
+                }
             }
-            if (targetLoc != null) {
-                targetLoc.baseScore += loc.baseScore
-                targetLoc.occurrences += loc.occurrences
-            } else {
-                mergedLocations.add(loc)
-            }
+            return merged
         }
+
+        val mergedPrimaryLocations = mergeLocationBucket(locationBuckets)
+        val mergedSecondaryLocations = mergeLocationBucket(secondaryLocationBuckets)
 
         // Ordinamento iniziale + Redundant Co-Tag Suppression (P(Parent | Child) >= 0.60):
         // se un tag secondario (es. nome di un personaggio/attore di una serie) compare quasi sempre SOLO
@@ -978,13 +992,25 @@ class InterestCompactor {
 
         val topMacroInterests = selectedMacros.take(MAX_MACRO_INTERESTS)
 
-        val topLocations = mergedLocations
-            .sortedWith(
-                compareByDescending<MacroClusterAccumulator> { it.baseScore }
-                    .thenByDescending { it.occurrences }
-                    .thenBy { it.displayTopic }
-            )
-            .take(MAX_LOCATIONS)
+        val locationComparator = compareByDescending<MacroClusterAccumulator> { it.baseScore }
+            .thenByDescending { it.occurrences }
+            .thenBy { it.displayTopic }
+
+        val topPrimaryLocations = mergedPrimaryLocations
+            .sortedWith(locationComparator)
+            .take(MAX_PRIMARY_LOCATIONS)
+
+        val secondaryCap = (MAX_LOCATIONS - topPrimaryLocations.size).coerceAtLeast(0)
+        val topSecondaryLocations = mergedSecondaryLocations
+            .filter { sec ->
+                topPrimaryLocations.none { prim ->
+                    sec.clusterKey == prim.clusterKey ||
+                            (prim.clusterKey.length >= 3 && sec.clusterKey.startsWith("${prim.clusterKey} ")) ||
+                            (sec.clusterKey.length >= 3 && prim.clusterKey.startsWith("${sec.clusterKey} "))
+                }
+            }
+            .sortedWith(locationComparator)
+            .take(secondaryCap)
 
         val finalEntities = mutableListOf<UserInterestEntity>()
         topMacroInterests.forEachIndexed { index, cluster ->
@@ -996,12 +1022,21 @@ class InterestCompactor {
                 )
             )
         }
-        topLocations.forEachIndexed { locIndex, locCluster ->
+        topPrimaryLocations.forEachIndexed { locIndex, locCluster ->
             finalEntities.add(
                 UserInterestEntity(
                     category = CATEGORY_LOCATION,
                     topic = locCluster.displayTopic,
                     extractedAt = baseTimestamp - (topMacroInterests.size + locIndex)
+                )
+            )
+        }
+        topSecondaryLocations.forEachIndexed { secIndex, secCluster ->
+            finalEntities.add(
+                UserInterestEntity(
+                    category = CATEGORY_SECONDARY_LOCATION,
+                    topic = secCluster.displayTopic,
+                    extractedAt = baseTimestamp - (topMacroInterests.size + topPrimaryLocations.size + secIndex)
                 )
             )
         }
@@ -1231,7 +1266,7 @@ class InterestCompactor {
      */
     fun normalizeSingleTopic(rawTopic: String, category: String = CATEGORY_HASHTAG): String? {
         val canonicalCat = resolveCanonicalCategory(category) ?: CATEGORY_HASHTAG
-        if (canonicalCat == CATEGORY_LOCATION) {
+        if (canonicalCat == CATEGORY_LOCATION || canonicalCat == CATEGORY_SECONDARY_LOCATION) {
             return normalizeLocation(rawTopic)
         }
         val candidate = extractCandidate(rawTopic, canonicalCat, null, false) ?: return null
@@ -1780,6 +1815,7 @@ class InterestCompactor {
             rawCategory == CATEGORY_PROFILO_CERCATO || lower == "profile_searches" || lower == "profilo cercato" -> CATEGORY_PROFILO_CERCATO
             rawCategory == CATEGORY_POST_SALVATO || lower == "saved_posts" || lower == "post salvato" -> CATEGORY_POST_SALVATO
             rawCategory == CATEGORY_LINK_VISITATO || lower.contains("link") -> CATEGORY_LINK_VISITATO
+            rawCategory == CATEGORY_SECONDARY_LOCATION || lower == "luogo secondario" -> CATEGORY_SECONDARY_LOCATION
             rawCategory == CATEGORY_LOCATION || lower.contains("luogo") || lower.contains("location") || lower.contains("profile_based_in") -> CATEGORY_LOCATION
             rawCategory == CATEGORY_BRAND_VISUALIZZATO || lower == "brand visualizzato" -> CATEGORY_BRAND_VISUALIZZATO
             rawCategory == CATEGORY_BRAND_AFFINE || lower == "brand affine" || lower.contains("advertiser") -> CATEGORY_BRAND_AFFINE
@@ -1812,7 +1848,7 @@ class InterestCompactor {
         CATEGORY_BRAND,
         CATEGORY_ACCOUNT_SEGUITO -> 1
 
-        CATEGORY_LOCATION -> 2
+        CATEGORY_LOCATION, CATEGORY_SECONDARY_LOCATION -> 2
         else -> 1
     }
 

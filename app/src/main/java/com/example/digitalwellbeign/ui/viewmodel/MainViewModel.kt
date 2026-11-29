@@ -14,6 +14,7 @@ import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.parser.GdprImportResult
+import com.example.digitalwellbeign.data.parser.InterestCompactor
 import com.example.digitalwellbeign.data.parser.ZipAutoDetector
 import com.example.digitalwellbeign.data.remote.PhrasePrefetchWorker
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
@@ -491,9 +492,11 @@ class MainViewModel(
                 try {
                     when (val result = repository.importInterestsFromZip(uri)) {
                         is GdprImportResult.Success -> {
-                            val count = result.interests.size
-                            if (count > 0) {
-                                _importState.value = ImportUiState.Success(importedCount = count)
+                            val visibleCount = result.interests.count {
+                                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+                            }
+                            if (visibleCount > 0) {
+                                _importState.value = ImportUiState.Success(importedCount = visibleCount)
                                 _autoScanMessage.value = null
                                 onboardingPrefs?.markCompleted()
                                 _exportRequestStatus.value = ExportRequestStatus.COMPLETED
