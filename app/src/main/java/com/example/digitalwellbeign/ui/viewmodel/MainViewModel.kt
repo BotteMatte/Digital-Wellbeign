@@ -282,6 +282,7 @@ class MainViewModel(
     }
 
     fun triggerPhraseRefresh() {
+        runCatching { android.util.Log.i(com.example.digitalwellbeign.data.remote.GeminiPhraseClient.LOG_TAG, "triggerPhraseRefresh() called (isGeminiConfigured=${_isGeminiConfigured.value})") }
         appContext?.let { PhrasePrefetchWorker.enqueueRefresh(it) }
     }
 

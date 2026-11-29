@@ -39,7 +39,7 @@ class GeminiPhraseClientTest {
               {"text":"Quale salita ti piacerebbe fare vicino a {place}?","time_slot":"ANY","topic":"Ciclismo"}
             ]}
         """.trimIndent().replace("\"", "\\\"").replace("\n", "")
-        val envelope = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"$innerJson"}]}}]}"""
+        val envelope = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"$innerJson"}]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":340,"totalTokenCount":460}}"""
 
         var capturedHeader: String? = null
         val logs = mutableListOf<String>()
@@ -63,6 +63,8 @@ class GeminiPhraseClientTest {
             assertEquals(secretKey, capturedHeader)
             assertTrue(logs.isNotEmpty())
             assertTrue(logs.none { it.contains(secretKey) })
+            assertTrue(logs.any { it.contains("usageMetadata={\"promptTokenCount\":120,\"candidatesTokenCount\":340,\"totalTokenCount\":460}") })
+            assertTrue(logs.any { it.contains("phrase[1/3] [DAY] (Ciclismo): Esci a fare un breve giro in bici oggi pomeriggio?") })
         } finally {
             server.stop(0)
         }
@@ -131,5 +133,17 @@ class GeminiPhraseClientTest {
         assertTrue(ioRes is PhraseGenerationResult.RetryableError)
         assertFalse((ioRes as PhraseGenerationResult.RetryableError).reason.contains(secretKey))
         assertTrue(logs.none { it.contains(secretKey) })
+    }
+
+    @Test
+    fun buildsThinkingLevelForGemini3AndThinkingBudgetForGemini25() {
+        val client = GeminiPhraseClient()
+        val body35 = client.buildRequestBodyJson(listOf("Ciclismo"), false, "gemini-3.5-flash-lite")
+        assertTrue(body35.contains("\"thinkingLevel\":\"minimal\""))
+        assertFalse(body35.contains("thinkingBudget"))
+
+        val body25 = client.buildRequestBodyJson(listOf("Ciclismo"), false, "gemini-2.5-flash")
+        assertTrue(body25.contains("\"thinkingBudget\":0"))
+        assertFalse(body25.contains("thinkingLevel"))
     }
 }

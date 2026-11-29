@@ -34,7 +34,7 @@ class PhraseBatchValidator {
         private val VALID_SLOTS = setOf("DAY", "NIGHT", "ANY")
         private val CONTROL_AND_WHITESPACE_REGEX = Regex("[\\p{Cntrl}\\s]+")
         private val URL_REGEX = Regex("https?://", RegexOption.IGNORE_CASE)
-        private val ANY_BRACE_TOKEN_REGEX = Regex("\\{[^}]*}")
+        private val ANY_BRACE_TOKEN_REGEX = Regex("\\{[^}]*\\}")
     }
 
     fun validate(

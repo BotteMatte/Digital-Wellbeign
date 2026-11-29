@@ -48,7 +48,7 @@ class GeminiPhraseClient(
     private val validator: PhraseBatchValidator = PhraseBatchValidator(),
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
-    private val logger: (String) -> Unit = { msg -> runCatching { Log.d(LOG_TAG, msg) } },
+    private val logger: (String) -> Unit = { msg -> runCatching { Log.i(LOG_TAG, msg) } },
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
 ) {
@@ -58,7 +58,7 @@ class GeminiPhraseClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 20_000
         const val MAX_OUTPUT_TOKENS = 4096
-        private const val LOG_TAG = "PhraseGenTelemetry"
+        const val LOG_TAG = "Gemini"
         private val VALID_MODEL_REGEX = Regex("^[a-zA-Z0-9._-]+$")
         private val NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 403, 404, 429)
     }
@@ -74,9 +74,11 @@ class GeminiPhraseClient(
         val cleanModel = model.trim()
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
+            logTelemetry(cleanModel, 0L, 401, 0, 0, "Missing API key", cleanKey)
             return@withContext PhraseGenerationResult.NonRetryableError(401, "Missing API key")
         }
         if (!VALID_MODEL_REGEX.matches(cleanModel)) {
+            logTelemetry(cleanModel, 0L, 400, 0, 0, "Invalid model identifier", cleanKey)
             return@withContext PhraseGenerationResult.NonRetryableError(400, "Invalid model identifier")
         }
 
@@ -86,12 +88,15 @@ class GeminiPhraseClient(
             .distinct()
             .take(15)
         if (cappedInterests.isEmpty()) {
+            logTelemetry(cleanModel, 0L, 400, 0, 0, "No macro interests", cleanKey)
             return@withContext PhraseGenerationResult.NonRetryableError(400, "No macro interests")
         }
 
+        logger("Calling Gemini model=$cleanModel interests=${cappedInterests.size} allowPlaceSlot=$allowPlaceSlot")
+
         val startMs = System.currentTimeMillis()
         val endpointUrl = URL("${baseUrl.trimEnd('/')}/v1beta/models/$cleanModel:generateContent")
-        val requestBody = buildRequestBodyJson(cappedInterests, allowPlaceSlot)
+        val requestBody = buildRequestBodyJson(cappedInterests, allowPlaceSlot, cleanModel)
 
         val connection = try {
             connectionFactory(endpointUrl)
@@ -117,7 +122,11 @@ class GeminiPhraseClient(
         val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
 
         if (httpCode != HttpURLConnection.HTTP_OK) {
-            val reason = redact("HTTP $httpCode", cleanKey)
+            val errorSnippet = responseBody.replace(Regex("[\\r\\n]+"), " ").trim().take(300)
+            val reason = redact(
+                if (errorSnippet.isNotEmpty()) "HTTP $httpCode ($errorSnippet)" else "HTTP $httpCode",
+                cleanKey
+            )
             logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey)
             return@withContext if (httpCode in NON_RETRYABLE_HTTP_CODES) {
                 PhraseGenerationResult.NonRetryableError(httpCode, reason)
@@ -126,20 +135,29 @@ class GeminiPhraseClient(
             }
         }
 
+        val usageMetadata = extractUsageMetadataJson(responseBody)
         val parsed = parseAndValidateResponse(responseBody, allowPlaceSlot)
         if (parsed == null) {
             val reason = "Malformed or truncated Gemini JSON response"
-            logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey)
+            logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey, usageMetadata)
             return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
         }
 
         if (parsed.accepted.isEmpty()) {
             val reason = "Too few valid phrases after validation (rejected=${parsed.rejectedCount})"
-            logTelemetry(cleanModel, latencyMs, httpCode, 0, parsed.rejectedCount, reason, cleanKey)
+            logTelemetry(cleanModel, latencyMs, httpCode, 0, parsed.rejectedCount, reason, cleanKey, usageMetadata)
             return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
         }
 
-        logTelemetry(cleanModel, latencyMs, httpCode, parsed.accepted.size, parsed.rejectedCount, "OK", cleanKey)
+        logTelemetry(cleanModel, latencyMs, httpCode, parsed.accepted.size, parsed.rejectedCount, "OK", cleanKey, usageMetadata)
+        parsed.accepted.forEachIndexed { index, phrase ->
+            logger(
+                redact(
+                    "phrase[${index + 1}/${parsed.accepted.size}] [${phrase.timeSlot}] (${phrase.sourceTopic}): ${phrase.text}",
+                    cleanKey
+                )
+            )
+        }
         PhraseGenerationResult.Success(
             phrases = parsed.accepted,
             latencyMs = latencyMs,
@@ -186,7 +204,8 @@ class GeminiPhraseClient(
 
     internal fun buildRequestBodyJson(
         macroInterests: List<String>,
-        allowPlaceSlot: Boolean
+        allowPlaceSlot: Boolean,
+        model: String = ""
     ): String {
         val interestsLine = macroInterests.joinToString(", ")
         val placeInstruction = if (allowPlaceSlot) {
@@ -221,7 +240,11 @@ class GeminiPhraseClient(
                 addProperty("responseMimeType", "application/json")
                 addProperty("maxOutputTokens", MAX_OUTPUT_TOKENS)
                 add("thinkingConfig", JsonObject().apply {
-                    addProperty("thinkingBudget", 0)
+                    if (model.startsWith("gemini-2.5", ignoreCase = true)) {
+                        addProperty("thinkingBudget", 0)
+                    } else {
+                        addProperty("thinkingLevel", "minimal")
+                    }
                 })
                 add("responseSchema", buildResponseSchema())
             })
@@ -308,6 +331,17 @@ class GeminiPhraseClient(
         }
     }
 
+    private fun extractUsageMetadataJson(responseBody: String): String? {
+        return try {
+            val root = JsonParser.parseString(responseBody).asJsonObject
+            root.get("usageMetadata")?.takeIf { it.isJsonObject }?.toString()
+        } catch (_: JsonSyntaxException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
     private fun logTelemetry(
         model: String,
         latencyMs: Long,
@@ -315,9 +349,10 @@ class GeminiPhraseClient(
         accepted: Int,
         rejected: Int,
         status: String,
-        apiKey: String
+        apiKey: String,
+        usageMetadata: String? = null
     ) {
-        val raw = "model=$model latencyMs=$latencyMs httpStatus=$httpStatus accepted=$accepted rejected=$rejected status=$status"
+        val raw = "model=$model latencyMs=$latencyMs httpStatus=$httpStatus accepted=$accepted rejected=$rejected status=$status usageMetadata=${usageMetadata ?: "none"}"
         logger(redact(raw, apiKey))
     }
 

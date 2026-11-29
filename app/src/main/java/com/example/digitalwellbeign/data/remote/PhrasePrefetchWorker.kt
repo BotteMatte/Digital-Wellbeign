@@ -1,6 +1,7 @@
 package com.example.digitalwellbeign.data.remote
 
 import android.content.Context
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -13,6 +14,7 @@ import androidx.work.workDataOf
 import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.local.GeminiKeyStore
 import com.example.digitalwellbeign.data.local.MindWanderingPhraseEntity
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -64,24 +66,40 @@ class PhrasePrefetchWorker(
     }
 
     override suspend fun doWork(): Result {
+        runCatching { Log.i(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker.doWork started (attempt=$runAttemptCount)") }
         val keyStore = GeminiKeyStore(applicationContext)
         val apiKey = keyStore.resolveApiKey()
-            ?: return Result.failure(workDataOf(KEY_STATUS to STATUS_NO_KEY))
+        if (apiKey == null) {
+            runCatching { Log.w(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker aborted: NO_KEY") }
+            return Result.failure(workDataOf(KEY_STATUS to STATUS_NO_KEY))
+        }
 
         val dao = AppDatabase.getDatabase(applicationContext).wellbeingDao()
         val macroInterests = dao.getTopMacroInterestsOnce(limit = 15)
         if (macroInterests.isEmpty()) {
+            runCatching { Log.w(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker aborted: NO_INTERESTS") }
             return Result.failure(workDataOf(KEY_STATUS to STATUS_NO_INTERESTS))
         }
 
         val allowPlaceSlot = dao.getLocationCount() > 0
-        val client = GeminiPhraseClient()
-        val generationResult = client.generateBatch(
-            macroInterests = macroInterests.map { it.topic },
-            allowPlaceSlot = allowPlaceSlot,
-            model = keyStore.resolveModel(),
-            apiKey = apiKey
-        )
+        val resolvedModel = keyStore.resolveModel()
+        runCatching { Log.i(GeminiPhraseClient.LOG_TAG, "Calling GeminiPhraseClient model=$resolvedModel interests=${macroInterests.size} allowPlaceSlot=$allowPlaceSlot") }
+        val generationResult = try {
+            val client = GeminiPhraseClient()
+            client.generateBatch(
+                macroInterests = macroInterests.map { it.topic },
+                allowPlaceSlot = allowPlaceSlot,
+                model = resolvedModel,
+                apiKey = apiKey
+            )
+        } catch (ce: CancellationException) {
+            runCatching { Log.w(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker cancelled: ${ce.message}") }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { Log.e(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker crashed: ${t.javaClass.name}: ${t.message}", t) }
+            return Result.failure(workDataOf(KEY_STATUS to STATUS_ERROR, KEY_ERROR to (t.message ?: t.javaClass.simpleName)))
+        }
+        runCatching { Log.i(GeminiPhraseClient.LOG_TAG, "GeminiPhraseClient returned: ${generationResult::class.simpleName}") }
 
         return when (generationResult) {
             is PhraseGenerationResult.Success -> {
