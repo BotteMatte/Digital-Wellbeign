@@ -145,5 +145,117 @@ class GeminiPhraseClientTest {
         val body25 = client.buildRequestBodyJson(listOf("Ciclismo"), false, "gemini-2.5-flash")
         assertTrue(body25.contains("\"thinkingBudget\":0"))
         assertFalse(body25.contains("thinkingLevel"))
+
+        val body31 = client.buildRequestBodyJson(listOf("Ciclismo"), false, "gemini-3.1-flash-lite")
+        assertTrue(body31.contains("\"thinkingLevel\":\"minimal\""))
+        assertFalse(body31.contains("thinkingBudget"))
+    }
+
+    @Test
+    fun fallsBackToGemini31FlashLiteWhenPrimaryReturns503() = runTest {
+        val secretKey = "AIzaSyFallbackTestKey12345"
+        val innerJson = """
+            {"phrases":[
+              {"text":"Fai una breve passeggiata all'aria aperta senza telefono.","time_slot":"DAY","topic":"Ciclismo"},
+              {"text":"Pianifica la prossima uscita in bici per il fine settimana.","time_slot":"NIGHT","topic":"Ciclismo"},
+              {"text":"Prenditi cinque minuti per preparare il percorso di domani.","time_slot":"ANY","topic":"Ciclismo"}
+            ]}
+        """.trimIndent().replace("\"", "\\\"").replace("\n", "")
+        val successEnvelope = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"$innerJson"}]}}]}"""
+
+        val requestedPaths = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            requestedPaths.add(path)
+            val (code, body) = if (path.contains("gemini-3.5-flash-lite")) {
+                503 to """{"error":{"code":503,"status":"UNAVAILABLE"}}"""
+            } else {
+                200 to successEnvelope
+            }
+            val bytes = body.toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(code, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val logs = mutableListOf<String>()
+            val client = GeminiPhraseClient(baseUrl = baseUrl, logger = { logs.add(it) })
+
+            val result = client.generateBatch(
+                macroInterests = listOf("Ciclismo"),
+                allowPlaceSlot = false,
+                model = "gemini-3.5-flash-lite",
+                apiKey = secretKey,
+                fallbackModel = "gemini-3.1-flash-lite"
+            )
+
+            assertTrue(result is PhraseGenerationResult.Success)
+            assertEquals(2, requestedPaths.size)
+            assertTrue(requestedPaths[0].contains("/models/gemini-3.5-flash-lite:generateContent"))
+            assertTrue(requestedPaths[1].contains("/models/gemini-3.1-flash-lite:generateContent"))
+            assertTrue(logs.none { it.contains(secretKey) })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun doesNotFallbackOnAuthFailure401() = runTest {
+        val requestedPaths = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            requestedPaths.add(exchange.requestURI.path)
+            val bytes = """{"error":"unauthorized"}""".toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(401, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val client = GeminiPhraseClient(baseUrl = "http://127.0.0.1:${server.address.port}", logger = {})
+            val result = client.generateBatch(
+                macroInterests = listOf("Ciclismo"),
+                allowPlaceSlot = false,
+                model = "gemini-3.5-flash-lite",
+                apiKey = "bad-key",
+                fallbackModel = "gemini-3.1-flash-lite"
+            )
+            assertTrue(result is PhraseGenerationResult.NonRetryableError)
+            assertEquals(1, requestedPaths.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun preservesRetryableErrorWhenPrimaryReturns503AndFallbackReturns429() = runTest {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            val (code, body) = if (path.contains("gemini-3.5-flash-lite")) {
+                503 to """{"error":"overloaded"}"""
+            } else {
+                429 to """{"error":"rate_limited"}"""
+            }
+            val bytes = body.toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(code, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val client = GeminiPhraseClient(baseUrl = "http://127.0.0.1:${server.address.port}", logger = {})
+            val result = client.generateBatch(
+                macroInterests = listOf("Ciclismo"),
+                allowPlaceSlot = false,
+                model = "gemini-3.5-flash-lite",
+                apiKey = "valid-key",
+                fallbackModel = "gemini-3.1-flash-lite"
+            )
+            assertTrue(result is PhraseGenerationResult.RetryableError)
+            assertEquals(503, (result as PhraseGenerationResult.RetryableError).httpStatus)
+        } finally {
+            server.stop(0)
+        }
     }
 }

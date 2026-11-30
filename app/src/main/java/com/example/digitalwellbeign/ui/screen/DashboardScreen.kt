@@ -58,7 +58,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.work.WorkInfo
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
 import com.example.digitalwellbeign.data.telemetry.InterventionPhase
@@ -108,7 +107,7 @@ fun DashboardScreen(
     val isGeminiConfigured by viewModel.isGeminiConfigured.collectAsStateWithLifecycle()
     val phrasePoolCounts by viewModel.phrasePoolCounts.collectAsStateWithLifecycle()
     val interventionStats by viewModel.interventionStats.collectAsStateWithLifecycle()
-    val phraseWorkState by viewModel.phraseWorkState.collectAsStateWithLifecycle()
+    val phraseGenerationStatus by viewModel.phraseGenerationStatus.collectAsStateWithLifecycle()
 
     // Launcher per impostazioni Servizi di Accessibilità
     val accessibilitySettingsLauncher = rememberLauncherForActivityResult(
@@ -952,8 +951,7 @@ fun DashboardScreen(
                 // --- CARD: MIND-WANDERING AI (BYOK) & ESITI INTERVENTI ---
                 var isByokExpanded by remember { mutableStateOf(false) }
                 var apiKeyInput by remember { mutableStateOf("") }
-                val isPhraseJobBusy = phraseWorkState == WorkInfo.State.ENQUEUED ||
-                    phraseWorkState == WorkInfo.State.RUNNING
+                val isPhraseJobBusy = phraseGenerationStatus.isBusy
                 val byokStatusLabel = when {
                     hasUserByokKey -> "Chiave BYOK configurata"
                     isGeminiConfigured -> "Chiave debug attiva"
@@ -1011,6 +1009,68 @@ fun DashboardScreen(
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
+
+                        if (phraseGenerationStatus.hasFailed) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFFEBEE),
+                                border = BorderStroke(1.dp, Color(0xFFE57373))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "⚠ Generazione frasi non riuscita",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFC62828)
+                                    )
+                                    Text(
+                                        text = "${phraseGenerationStatus.userFacingErrorMessage()} Verranno usate le frasi in cache o di fallback locale.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFC62828)
+                                    )
+                                    if (isGeminiConfigured && interests.isNotEmpty() && !isPhraseJobBusy) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.triggerPhraseRefresh() },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            border = BorderStroke(1.dp, Color(0xFFC62828)),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = Color(0xFFC62828)
+                                            ),
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Riprova ora",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        } else if (phraseGenerationStatus.isRetrying) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFFF3E0),
+                                border = BorderStroke(1.dp, Color(0xFFFFB74D))
+                            ) {
+                                Text(
+                                    text = "⏳ Generazione frasi non riuscita (tentativo ${phraseGenerationStatus.runAttemptCount}). Nuovo tentativo automatico in corso...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFE65100),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
                         Text(
                             text = "Esiti Fase 2: ${interventionStats.exitCount} Uscite · ${interventionStats.continueCount} Continua · ${interventionStats.externalDismissCount} Chiusure esterne",

@@ -20,7 +20,7 @@ val debugGeminiApiKey = escapeBuildConfigString(
     localProps.getProperty("GEMINI_API_KEY", "").trim()
 )
 val configuredGeminiModel = escapeBuildConfigString(
-    localProps.getProperty("GEMINI_MODEL", "gemini-2.5-flash").trim().ifEmpty { "gemini-2.5-flash" }
+    localProps.getProperty("GEMINI_MODEL", "gemini-3.5-flash-lite").trim().ifEmpty { "gemini-3.5-flash-lite" }
 )
 
 android {

@@ -61,6 +61,7 @@ class GeminiPhraseClient(
         const val LOG_TAG = "Gemini"
         private val VALID_MODEL_REGEX = Regex("^[a-zA-Z0-9._-]+$")
         private val NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 403, 404, 429)
+        private val FALLBACK_ELIGIBLE_NON_RETRYABLE_HTTP_CODES = setOf(404, 429)
     }
 
     private val gson = Gson()
@@ -69,7 +70,8 @@ class GeminiPhraseClient(
         macroInterests: List<String>,
         allowPlaceSlot: Boolean,
         model: String,
-        apiKey: String
+        apiKey: String,
+        fallbackModel: String? = null
     ): PhraseGenerationResult = withContext(Dispatchers.IO) {
         val cleanModel = model.trim()
         val cleanKey = apiKey.trim()
@@ -92,6 +94,54 @@ class GeminiPhraseClient(
             return@withContext PhraseGenerationResult.NonRetryableError(400, "No macro interests")
         }
 
+        val primaryResult = executeSingleModel(cappedInterests, allowPlaceSlot, cleanModel, cleanKey)
+        if (primaryResult is PhraseGenerationResult.Success) {
+            return@withContext primaryResult
+        }
+
+        val cleanFallback = fallbackModel?.trim()?.takeIf {
+            it.isNotEmpty() && VALID_MODEL_REGEX.matches(it) && !it.equals(cleanModel, ignoreCase = true)
+        }
+        val shouldFallback = when (primaryResult) {
+            is PhraseGenerationResult.RetryableError -> true
+            is PhraseGenerationResult.NonRetryableError ->
+                primaryResult.httpStatus in FALLBACK_ELIGIBLE_NON_RETRYABLE_HTTP_CODES
+            is PhraseGenerationResult.Success -> false
+        }
+        if (cleanFallback == null || !shouldFallback) {
+            return@withContext primaryResult
+        }
+
+        val primaryReason = when (primaryResult) {
+            is PhraseGenerationResult.RetryableError -> primaryResult.reason
+            is PhraseGenerationResult.NonRetryableError -> primaryResult.reason
+            is PhraseGenerationResult.Success -> ""
+        }
+        logger("Primary model=$cleanModel failed ($primaryReason); retrying with fallback model=$cleanFallback")
+
+        val fallbackResult = executeSingleModel(cappedInterests, allowPlaceSlot, cleanFallback, cleanKey)
+        if (fallbackResult is PhraseGenerationResult.Success) {
+            return@withContext fallbackResult
+        }
+
+        // Preserve retryability if the primary model hit a transient error (e.g. HTTP 503).
+        if (primaryResult is PhraseGenerationResult.RetryableError &&
+            fallbackResult is PhraseGenerationResult.NonRetryableError
+        ) {
+            return@withContext PhraseGenerationResult.RetryableError(
+                httpStatus = primaryResult.httpStatus,
+                reason = "$primaryReason; fallback $cleanFallback failed: ${fallbackResult.reason}"
+            )
+        }
+        fallbackResult
+    }
+
+    private suspend fun executeSingleModel(
+        cappedInterests: List<String>,
+        allowPlaceSlot: Boolean,
+        cleanModel: String,
+        cleanKey: String
+    ): PhraseGenerationResult {
         logger("Calling Gemini model=$cleanModel interests=${cappedInterests.size} allowPlaceSlot=$allowPlaceSlot")
 
         val startMs = System.currentTimeMillis()
@@ -103,7 +153,7 @@ class GeminiPhraseClient(
         } catch (e: IOException) {
             val reason = redact(e.message ?: "Connection creation failed", cleanKey)
             logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
-            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+            return PhraseGenerationResult.RetryableError(null, reason)
         }
 
         val responsePair = try {
@@ -111,11 +161,11 @@ class GeminiPhraseClient(
         } catch (e: SocketTimeoutException) {
             val reason = redact("Timeout: ${e.message ?: "read/connect timed out"}", cleanKey)
             logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
-            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+            return PhraseGenerationResult.RetryableError(null, reason)
         } catch (e: IOException) {
             val reason = redact("IO error: ${e.message ?: "network failure"}", cleanKey)
             logTelemetry(cleanModel, System.currentTimeMillis() - startMs, null, 0, 0, reason, cleanKey)
-            return@withContext PhraseGenerationResult.RetryableError(null, reason)
+            return PhraseGenerationResult.RetryableError(null, reason)
         }
 
         val (httpCode, responseBody) = responsePair
@@ -128,7 +178,7 @@ class GeminiPhraseClient(
                 cleanKey
             )
             logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey)
-            return@withContext if (httpCode in NON_RETRYABLE_HTTP_CODES) {
+            return if (httpCode in NON_RETRYABLE_HTTP_CODES) {
                 PhraseGenerationResult.NonRetryableError(httpCode, reason)
             } else {
                 PhraseGenerationResult.RetryableError(httpCode, reason)
@@ -140,13 +190,13 @@ class GeminiPhraseClient(
         if (parsed == null) {
             val reason = "Malformed or truncated Gemini JSON response"
             logTelemetry(cleanModel, latencyMs, httpCode, 0, 0, reason, cleanKey, usageMetadata)
-            return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
+            return PhraseGenerationResult.RetryableError(httpCode, reason)
         }
 
         if (parsed.accepted.isEmpty()) {
             val reason = "Too few valid phrases after validation (rejected=${parsed.rejectedCount})"
             logTelemetry(cleanModel, latencyMs, httpCode, 0, parsed.rejectedCount, reason, cleanKey, usageMetadata)
-            return@withContext PhraseGenerationResult.RetryableError(httpCode, reason)
+            return PhraseGenerationResult.RetryableError(httpCode, reason)
         }
 
         logTelemetry(cleanModel, latencyMs, httpCode, parsed.accepted.size, parsed.rejectedCount, "OK", cleanKey, usageMetadata)
@@ -158,7 +208,7 @@ class GeminiPhraseClient(
                 )
             )
         }
-        PhraseGenerationResult.Success(
+        return PhraseGenerationResult.Success(
             phrases = parsed.accepted,
             latencyMs = latencyMs,
             httpStatus = httpCode,

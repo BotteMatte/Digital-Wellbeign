@@ -83,14 +83,16 @@ class PhrasePrefetchWorker(
 
         val allowPlaceSlot = dao.getLocationCount() > 0
         val resolvedModel = keyStore.resolveModel()
-        runCatching { Log.i(GeminiPhraseClient.LOG_TAG, "Calling GeminiPhraseClient model=$resolvedModel interests=${macroInterests.size} allowPlaceSlot=$allowPlaceSlot") }
+        val fallbackModel = GeminiKeyStore.FALLBACK_MODEL
+        runCatching { Log.i(GeminiPhraseClient.LOG_TAG, "Calling GeminiPhraseClient model=$resolvedModel fallback=$fallbackModel interests=${macroInterests.size} allowPlaceSlot=$allowPlaceSlot") }
         val generationResult = try {
             val client = GeminiPhraseClient()
             client.generateBatch(
                 macroInterests = macroInterests.map { it.topic },
                 allowPlaceSlot = allowPlaceSlot,
                 model = resolvedModel,
-                apiKey = apiKey
+                apiKey = apiKey,
+                fallbackModel = fallbackModel
             )
         } catch (ce: CancellationException) {
             runCatching { Log.w(GeminiPhraseClient.LOG_TAG, "PhrasePrefetchWorker cancelled: ${ce.message}") }

@@ -65,6 +65,45 @@ data class InterventionStats(
     val externalDismissCount: Int = 0
 )
 
+data class PhraseGenerationStatus(
+    val workState: WorkInfo.State? = null,
+    val resultStatus: String? = null,
+    val rawError: String? = null,
+    val runAttemptCount: Int = 0
+) {
+    val isBusy: Boolean
+        get() = workState == WorkInfo.State.ENQUEUED || workState == WorkInfo.State.RUNNING
+
+    val isRetrying: Boolean
+        get() = workState == WorkInfo.State.ENQUEUED && runAttemptCount > 0
+
+    val hasFailed: Boolean
+        get() = workState == WorkInfo.State.FAILED &&
+            (resultStatus == null || resultStatus == PhrasePrefetchWorker.STATUS_ERROR)
+
+    fun userFacingErrorMessage(): String {
+        val raw = rawError.orEmpty()
+        return when {
+            raw.contains("HTTP 503", ignoreCase = true) || raw.contains("UNAVAILABLE", ignoreCase = true) ->
+                "Modelli Gemini temporaneamente sovraccarichi (HTTP 503). Riprova tra qualche minuto."
+            raw.contains("HTTP 401", ignoreCase = true) || raw.contains("HTTP 403", ignoreCase = true) ->
+                "Chiave API Gemini non valida o priva di permessi (HTTP 401/403)."
+            raw.contains("HTTP 429", ignoreCase = true) ->
+                "Quota o limite richieste API superato (HTTP 429). Riprova più tardi."
+            raw.contains("HTTP 404", ignoreCase = true) ->
+                "Modello Gemini non trovato o non disponibile (HTTP 404)."
+            raw.contains("Timeout", ignoreCase = true) || raw.contains("IO error", ignoreCase = true) ->
+                "Errore di rete o timeout durante la connessione a Gemini."
+            raw.contains("Malformed", ignoreCase = true) || raw.contains("Too few valid phrases", ignoreCase = true) ->
+                "Risposta Gemini non valida o incompleta."
+            raw.isNotBlank() ->
+                "Errore durante la generazione delle frasi (${raw.take(100)})."
+            else ->
+                "Impossibile generare nuove frasi tramite Gemini."
+        }
+    }
+}
+
 /**
  * ViewModel principale responsabile della gestione dello stato della dashboard,
  * dell'interazione con il WellbeingRepository, dello stato di onboarding e del controllo del modulo di telemetria.
@@ -252,13 +291,33 @@ class MainViewModel(
             initialValue = InterventionStats()
         )
 
-    val phraseWorkState: StateFlow<WorkInfo.State?> = (
+    val phraseGenerationStatus: StateFlow<PhraseGenerationStatus> = (
         appContext?.let { ctx ->
             WorkManager.getInstance(ctx.applicationContext)
                 .getWorkInfosForUniqueWorkFlow(PhrasePrefetchWorker.UNIQUE_WORK_NAME)
-                .map { infos -> infos.firstOrNull()?.state }
-        } ?: flowOf(null)
+                .map { infos ->
+                    val info = infos.firstOrNull()
+                    if (info == null) {
+                        PhraseGenerationStatus()
+                    } else {
+                        PhraseGenerationStatus(
+                            workState = info.state,
+                            resultStatus = info.outputData.getString(PhrasePrefetchWorker.KEY_STATUS),
+                            rawError = info.outputData.getString(PhrasePrefetchWorker.KEY_ERROR),
+                            runAttemptCount = info.runAttemptCount
+                        )
+                    }
+                }
+        } ?: flowOf(PhraseGenerationStatus())
         ).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = PhraseGenerationStatus()
+        )
+
+    val phraseWorkState: StateFlow<WorkInfo.State?> = phraseGenerationStatus
+        .map { it.workState }
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = null

@@ -25,7 +25,8 @@ class GeminiKeyStore(
 
     companion object {
         const val PREFS_NAME = "gemini_credentials"
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val FALLBACK_MODEL = "gemini-3.1-flash-lite"
         private const val KEY_USER_API_KEY = "gemini_user_api_key"
         private val VALID_MODEL_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     }
