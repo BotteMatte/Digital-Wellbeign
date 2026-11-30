@@ -1,8 +1,12 @@
 package com.example.digitalwellbeign.ui.viewmodel
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -168,6 +172,12 @@ class MainViewModel(
      * Indica se l'utente ha abilitato il servizio di accessibilità (InstagramScraperService).
      */
     val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
+
+    private val _hasNotificationPermission = MutableStateFlow(true)
+    /**
+     * Indica se l'app ha il permesso POST_NOTIFICATIONS (sempre true sotto Android 13).
+     */
+    val hasNotificationPermission: StateFlow<Boolean> = _hasNotificationPermission.asStateFlow()
 
     /**
      * Stato di configurazione completa (Setup Complete):
@@ -372,6 +382,14 @@ class MainViewModel(
     fun refreshPermissions() {
         _hasUsagePermission.value = usageStatsHelper?.hasUsageStatsPermission() ?: false
         _isAccessibilityEnabled.value = usageStatsHelper?.isAccessibilityServiceEnabled() ?: false
+        _hasNotificationPermission.value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext?.let { ctx ->
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } ?: true
+        } else {
+            true
+        }
     }
 
     /**

@@ -86,6 +86,7 @@ fun DashboardScreen(
 
     // Stato Telemetria (Fase 3)
     val hasUsagePermission by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
     val activePackage by viewModel.activePackage.collectAsStateWithLifecycle()
     val activeSessionDurationSec by viewModel.activeSessionDurationSec.collectAsStateWithLifecycle()
@@ -126,10 +127,15 @@ fun DashboardScreen(
     }
 
     // Launcher per il permesso notifiche su Android 13+
+    var startMonitoringAfterNotificationResult by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshPermissions()
+        if (startMonitoringAfterNotificationResult) {
+            startMonitoringAfterNotificationResult = false
+            viewModel.startProxyMonitoring(context)
+        }
     }
 
     // Launcher per la schermata impostazioni accesso dati utilizzo
@@ -549,9 +555,6 @@ fun DashboardScreen(
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Button(
                                         onClick = {
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }
                                             usageSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                                         },
                                         colors = ButtonDefaults.buttonColors(
@@ -606,9 +609,75 @@ fun DashboardScreen(
                                     }
                                 } else {
                                     Button(
-                                        onClick = { viewModel.startProxyMonitoring(context) }
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                                                startMonitoringAfterNotificationResult = true
+                                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                viewModel.startProxyMonitoring(context)
+                                            }
+                                        }
                                     ) {
                                         Text("Avvia Monitoraggio")
+                                    }
+                                }
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFFFF3E0),
+                                    border = BorderStroke(1.dp, Color(0xFFFFB74D))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "⚠ Permesso Notifiche disattivato",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFE65100)
+                                        )
+                                        Text(
+                                            text = "Abilita le notifiche per mostrare la barra di monitoraggio attivo in alto.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF5D4037)
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFFE65100),
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Consenti", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    }
+                                                    context.startActivity(intent)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Impostazioni", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
                                     }
                                 }
                             }

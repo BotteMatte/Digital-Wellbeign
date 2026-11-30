@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,7 @@ fun OnboardingGatekeeperScreen(
     val autoScanMessage by viewModel.autoScanMessage.collectAsStateWithLifecycle()
 
     val hasUsagePermission by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val isSetupComplete by viewModel.isSetupComplete.collectAsStateWithLifecycle()
 
@@ -108,6 +110,12 @@ fun OnboardingGatekeeperScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshPermissions()
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     // Launcher per impostazioni UsageStats
@@ -249,9 +257,6 @@ fun OnboardingGatekeeperScreen(
 
                         Button(
                             onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
                                 val directLink = "https://accountscenter.instagram.com/info_and_permissions/dyi/"
                                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(directLink)).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -483,9 +488,6 @@ fun OnboardingGatekeeperScreen(
                 if (!step2Complete) {
                     Button(
                         onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
                             usageSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                         },
                         modifier = Modifier.fillMaxWidth()

@@ -35,7 +35,8 @@ import kotlinx.coroutines.runBlocking
 class UsageMonitorService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "digital_wellbeing_monitor_channel"
+        const val CHANNEL_ID = "digital_wellbeing_monitor_channel_v2"
+        private const val LEGACY_CHANNEL_ID = "digital_wellbeing_monitor_channel"
         const val NOTIFICATION_ID = 2001
         const val ACTION_TOGGLE_MONITORING = "com.example.digitalwellbeign.ACTION_TOGGLE_MONITORING"
         const val ACTION_REPOST_NOTIFICATION = "com.example.digitalwellbeign.ACTION_REPOST_NOTIFICATION"
@@ -185,7 +186,9 @@ class UsageMonitorService : Service() {
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
     }
 
@@ -206,15 +209,18 @@ class UsageMonitorService : Service() {
      */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager?.deleteNotificationChannel(LEGACY_CHANNEL_ID)
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Monitoraggio Digital Wellbeing",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Notifica persistente per il monitoraggio del benessere digitale"
+                setSound(null, null)
+                enableVibration(false)
                 setShowBadge(false)
             }
-            val notificationManager = getSystemService(NotificationManager::class.java)
             notificationManager?.createNotificationChannel(channel)
         }
     }
