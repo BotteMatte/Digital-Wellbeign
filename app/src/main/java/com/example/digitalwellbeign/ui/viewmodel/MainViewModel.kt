@@ -12,8 +12,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.example.digitalwellbeign.data.local.BatchValidationResult
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
 import com.example.digitalwellbeign.data.local.GeminiKeyStore
+import com.example.digitalwellbeign.data.local.ManualInterestValidator
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
@@ -30,12 +32,14 @@ import com.example.digitalwellbeign.data.telemetry.ZipReminderWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -137,10 +141,13 @@ class MainViewModel(
 
     // --- Gestione Stato Asincrono Esportazione GDPR (Fase 1 Asincrona) ---
 
-    private val _exportRequestStatus = MutableStateFlow(
-        onboardingPrefs?.exportRequestStatus ?: ExportRequestStatus.NOT_REQUESTED
-    )
-    val exportRequestStatus: StateFlow<ExportRequestStatus> = _exportRequestStatus.asStateFlow()
+    val exportRequestStatus: StateFlow<ExportRequestStatus> =
+        (onboardingPrefs?.exportStatusFlow ?: flowOf(ExportRequestStatus.NOT_REQUESTED))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = onboardingPrefs?.exportRequestStatus ?: ExportRequestStatus.NOT_REQUESTED
+            )
 
     private val _requestTimestamp = MutableStateFlow(
         onboardingPrefs?.requestTimestamp ?: 0L
@@ -155,7 +162,13 @@ class MainViewModel(
     private val _autoScanMessage = MutableStateFlow<String?>(null)
     val autoScanMessage: StateFlow<String?> = _autoScanMessage.asStateFlow()
 
-    private val importMutex = Mutex()
+    private val _isImportBusy = MutableStateFlow(false)
+    /**
+     * Indica se una scansione SAF o importazione ZIP (manuale o silenziosa) è attualmente in corso.
+     */
+    val isImportBusy: StateFlow<Boolean> = _isImportBusy.asStateFlow()
+
+    private val profileWriteMutex = Mutex()
     private var activeImportJob: Job? = null
     private var activeImportIsSilent: Boolean = false
 
@@ -201,7 +214,7 @@ class MainViewModel(
     private val _forceDashboardMode = MutableStateFlow(false)
     /**
      * Se true, forza la visualizzazione della Dashboard di Debug/Controllo
-     * scavalcando il lancio automatico di Instagram (es. click su notifica o pulsante debug).
+     * scavalcando il lancio automatico di Instagram (es. pulsante debug).
      */
     val forceDashboardMode: StateFlow<Boolean> = _forceDashboardMode.asStateFlow()
 
@@ -210,6 +223,17 @@ class MainViewModel(
      */
     fun setForceDashboardMode(force: Boolean) {
         _forceDashboardMode.value = force
+    }
+
+    private val _suppressProxyLaunch = MutableStateFlow(false)
+    /**
+     * Se true (es. tap su notifica promemoria ZIP o monitoraggio), apre la Dashboard
+     * al posto di ProxyLaunchScreen solo quando il setup è già completo.
+     */
+    val suppressProxyLaunch: StateFlow<Boolean> = _suppressProxyLaunch.asStateFlow()
+
+    fun setSuppressProxyLaunch(suppress: Boolean) {
+        _suppressProxyLaunch.value = suppress
     }
 
     /**
@@ -361,16 +385,20 @@ class MainViewModel(
             ActiveSessionTracker.setThresholds(prefs.preAlertThreshold, prefs.interventionThreshold)
         }
         refreshPermissions()
-        syncStateWithDatabase()
+        reconcileInitialState()
     }
 
-    private fun syncStateWithDatabase() {
+    /**
+     * Riconciliazione one-shot non-escalating all'avvio sulla prima emissione reale di Room:
+     * se Room è vuoto ma le preferenze indicano COMPLETED, riporta a NOT_REQUESTED.
+     * Non promuove mai WAITING_EMAIL -> COMPLETED (gli interessi manuali restano in WAITING_EMAIL).
+     */
+    private fun reconcileInitialState() {
         viewModelScope.launch {
-            interests.collect { list ->
-                if (list.isNotEmpty()) {
-                    onboardingPrefs?.markCompleted()
-                    _exportRequestStatus.value = ExportRequestStatus.COMPLETED
-                    appContext?.let { ZipReminderWorker.cancelReminders(it) }
+            val persisted = repository.allInterests.first()
+            profileWriteMutex.withLock {
+                if (persisted.isEmpty() && onboardingPrefs?.exportRequestStatus == ExportRequestStatus.COMPLETED) {
+                    onboardingPrefs.resetStatus()
                 }
             }
         }
@@ -402,7 +430,6 @@ class MainViewModel(
         val now = System.currentTimeMillis()
         onboardingPrefs?.markRequestWaiting(now)
         _requestTimestamp.value = now
-        _exportRequestStatus.value = ExportRequestStatus.WAITING_EMAIL
         ZipReminderWorker.scheduleReminders(context)
     }
 
@@ -441,37 +468,50 @@ class MainViewModel(
             }
             return
         }
+        if (isSilent && (profileWriteMutex.isLocked || _isImportBusy.value)) {
+            return
+        }
 
-        viewModelScope.launch {
-            val detector = ZipAutoDetector(context)
-            val reqTimestamp = _requestTimestamp.value
-            val candidate = withContext(Dispatchers.IO) {
-                val targetFile = detector.findLatestInstagramZip(Uri.parse(treeUriString), reqTimestamp)
-                    ?: return@withContext null
-                val fileUri = targetFile.uri
-                val fileName = targetFile.name ?: "instagram.zip"
-                val sig = "$fileUri|${targetFile.lastModified()}|${targetFile.length()}"
-                AutoScanCandidate(uri = fileUri, name = fileName, signature = sig)
-            }
+        val previousSilentJob = if (!isSilent && activeImportIsSilent) activeImportJob else null
+        _isImportBusy.value = true
 
-            if (candidate != null) {
-                if (isSilent && candidate.signature == onboardingPrefs?.lastRejectedAutoScanSignature) {
-                    return@launch
+        val job = viewModelScope.launch {
+            try {
+                previousSilentJob?.cancelAndJoin()
+                val detector = ZipAutoDetector(context)
+                val reqTimestamp = _requestTimestamp.value
+                val candidate = withContext(Dispatchers.IO) {
+                    val targetFile = detector.findLatestInstagramZip(Uri.parse(treeUriString), reqTimestamp)
+                        ?: return@withContext null
+                    val fileUri = targetFile.uri
+                    val fileName = targetFile.name ?: "instagram.zip"
+                    val sig = "$fileUri|${targetFile.lastModified()}|${targetFile.length()}"
+                    AutoScanCandidate(uri = fileUri, name = fileName, signature = sig)
                 }
-                if (!isSilent) {
-                    _autoScanMessage.value = "Trovato archivio: ${candidate.name}. Importazione in corso..."
+
+                if (candidate != null) {
+                    if (isSilent && candidate.signature == onboardingPrefs?.lastRejectedAutoScanSignature) {
+                        return@launch
+                    }
+                    if (!isSilent) {
+                        _autoScanMessage.value = "Trovato archivio: ${candidate.name}. Importazione in corso..."
+                    }
+                    executeGdprImport(
+                        uri = candidate.uri,
+                        isSilentAutoScan = isSilent,
+                        autoScanSignature = candidate.signature
+                    )
+                } else {
+                    if (!isSilent) {
+                        _autoScanMessage.value = "Nessun nuovo archivio instagram-*.zip trovato in Download"
+                    }
                 }
-                importGdprZip(
-                    uri = candidate.uri,
-                    isSilentAutoScan = isSilent,
-                    autoScanSignature = candidate.signature
-                )
-            } else {
-                if (!isSilent) {
-                    _autoScanMessage.value = "Nessun nuovo archivio instagram-*.zip trovato in Download"
-                }
+            } finally {
+                _isImportBusy.value = false
             }
         }
+        activeImportJob = job
+        activeImportIsSilent = isSilent
     }
 
     /**
@@ -479,7 +519,7 @@ class MainViewModel(
      * tenta una scansione silenziosa (chiamata tipicamente in onResume).
      */
     fun checkAndPerformSilentAutoScan(context: Context) {
-        if (_exportRequestStatus.value == ExportRequestStatus.WAITING_EMAIL && !_downloadTreeUri.value.isNullOrBlank()) {
+        if (exportRequestStatus.value == ExportRequestStatus.WAITING_EMAIL && !_downloadTreeUri.value.isNullOrBlank()) {
             scanAndAutoImportZip(context, isSilent = true)
         }
     }
@@ -553,128 +593,196 @@ class MainViewModel(
         isSilentAutoScan: Boolean = false,
         autoScanSignature: String? = null
     ) {
-        if (isSilentAutoScan && importMutex.isLocked) {
+        if (isSilentAutoScan && (profileWriteMutex.isLocked || _isImportBusy.value)) {
             return
         }
 
         val previousSilentJob = if (!isSilentAutoScan && activeImportIsSilent) activeImportJob else null
+        _isImportBusy.value = true
 
         val job = viewModelScope.launch {
-            previousSilentJob?.cancelAndJoin()
-            importMutex.withLock {
-                activeImportIsSilent = isSilentAutoScan
-                if (!isSilentAutoScan) {
-                    _importState.value = ImportUiState.Loading
-                }
-                try {
-                    when (val result = repository.importInterestsFromZip(uri)) {
-                        is GdprImportResult.Success -> {
-                            val visibleCount = result.interests.count {
-                                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
-                            }
-                            if (visibleCount > 0) {
+            try {
+                previousSilentJob?.cancelAndJoin()
+                executeGdprImport(
+                    uri = uri,
+                    isSilentAutoScan = isSilentAutoScan,
+                    autoScanSignature = autoScanSignature
+                )
+            } finally {
+                _isImportBusy.value = false
+            }
+        }
+        activeImportJob = job
+        activeImportIsSilent = isSilentAutoScan
+    }
+
+    private suspend fun executeGdprImport(
+        uri: Uri,
+        isSilentAutoScan: Boolean,
+        autoScanSignature: String?
+    ) {
+        profileWriteMutex.withLock {
+            activeImportIsSilent = isSilentAutoScan
+            if (!isSilentAutoScan) {
+                _importState.value = ImportUiState.Loading
+            }
+            try {
+                appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
+                when (val result = repository.importInterestsFromZip(uri)) {
+                    is GdprImportResult.Success -> {
+                        val visibleCount = result.interests.count {
+                            it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+                        }
+                        if (visibleCount > 0) {
+                            withContext(NonCancellable) {
                                 _importState.value = ImportUiState.Success(importedCount = visibleCount)
                                 _autoScanMessage.value = null
                                 onboardingPrefs?.markCompleted()
-                                _exportRequestStatus.value = ExportRequestStatus.COMPLETED
                                 appContext?.let {
                                     ZipReminderWorker.cancelReminders(it)
                                     PhrasePrefetchWorker.enqueueRefresh(it)
                                 }
-                            } else if (isSilentAutoScan) {
-                                if (autoScanSignature != null) {
-                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
-                                }
-                                _autoScanMessage.value = null
-                                _importState.value = ImportUiState.Idle
-                            } else {
-                                _autoScanMessage.value = null
-                                _importState.value = ImportUiState.Error(
-                                    "Nessun interesse estratto dall'archivio selezionato."
-                                )
                             }
-                        }
-                        is GdprImportResult.ArchiveTooLarge -> {
+                        } else if (isSilentAutoScan) {
+                            if (autoScanSignature != null) {
+                                onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                            }
                             _autoScanMessage.value = null
-                            if (isSilentAutoScan) {
-                                if (autoScanSignature != null) {
-                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
-                                }
-                                _importState.value = ImportUiState.Idle
-                            } else {
-                                _importState.value = ImportUiState.ArchiveTooLarge(
-                                    sizeBytes = result.sizeBytes,
-                                    limitBytes = result.limitBytes
-                                )
-                            }
-                        }
-                        is GdprImportResult.UnsupportedOrEmptyArchive -> {
+                            _importState.value = ImportUiState.Idle
+                        } else {
                             _autoScanMessage.value = null
-                            if (isSilentAutoScan) {
-                                if (autoScanSignature != null) {
-                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
-                                }
-                                _importState.value = ImportUiState.Idle
-                            } else {
-                                val msg = if (result.hasHtmlEntries) {
-                                    "L'archivio sembra essere in formato HTML. Richiedi un nuovo export da Instagram selezionando il formato JSON."
-                                } else {
-                                    "Nessun dato di attività Instagram trovato nell'archivio selezionato."
-                                }
-                                _importState.value = ImportUiState.Error(msg)
-                            }
-                        }
-                        is GdprImportResult.CorruptArchive -> {
-                            _autoScanMessage.value = null
-                            if (isSilentAutoScan) {
-                                if (autoScanSignature != null) {
-                                    onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
-                                }
-                                _importState.value = ImportUiState.Idle
-                            } else {
-                                _importState.value = ImportUiState.Error(
-                                    "Archivio ZIP danneggiato o non valido. Riprova a scaricarlo da Instagram."
-                                )
-                            }
-                        }
-                        is GdprImportResult.InsufficientStorage -> {
-                            _autoScanMessage.value = null
-                            _importState.value = if (isSilentAutoScan) {
-                                ImportUiState.Idle
-                            } else {
-                                ImportUiState.Error(
-                                    "Spazio di archiviazione insufficiente sul dispositivo per elaborare l'archivio."
-                                )
-                            }
-                        }
-                        is GdprImportResult.ReadError -> {
-                            _autoScanMessage.value = null
-                            _importState.value = if (isSilentAutoScan) {
-                                ImportUiState.Idle
-                            } else {
-                                ImportUiState.Error(
-                                    "Impossibile leggere l'archivio selezionato. Riprova."
-                                )
-                            }
+                            _importState.value = ImportUiState.Error(
+                                "Nessun interesse estratto dall'archivio selezionato."
+                            )
                         }
                     }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    _autoScanMessage.value = null
-                    _importState.value = if (isSilentAutoScan) {
-                        ImportUiState.Idle
-                    } else {
-                        ImportUiState.Error(
-                            message = e.localizedMessage ?: "Errore durante l'importazione dell'archivio ZIP"
-                        )
+                    is GdprImportResult.ArchiveTooLarge -> {
+                        _autoScanMessage.value = null
+                        if (isSilentAutoScan) {
+                            if (autoScanSignature != null) {
+                                onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                            }
+                            _importState.value = ImportUiState.Idle
+                        } else {
+                            _importState.value = ImportUiState.ArchiveTooLarge(
+                                sizeBytes = result.sizeBytes,
+                                limitBytes = result.limitBytes
+                            )
+                        }
                     }
-                } finally {
-                    activeImportIsSilent = false
+                    is GdprImportResult.UnsupportedOrEmptyArchive -> {
+                        _autoScanMessage.value = null
+                        if (isSilentAutoScan) {
+                            if (autoScanSignature != null) {
+                                onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                            }
+                            _importState.value = ImportUiState.Idle
+                        } else {
+                            val msg = if (result.hasHtmlEntries) {
+                                "L'archivio sembra essere in formato HTML. Richiedi un nuovo export da Instagram selezionando il formato JSON."
+                            } else {
+                                "Nessun dato di attività Instagram trovato nell'archivio selezionato."
+                            }
+                            _importState.value = ImportUiState.Error(msg)
+                        }
+                    }
+                    is GdprImportResult.CorruptArchive -> {
+                        _autoScanMessage.value = null
+                        if (isSilentAutoScan) {
+                            if (autoScanSignature != null) {
+                                onboardingPrefs?.lastRejectedAutoScanSignature = autoScanSignature
+                            }
+                            _importState.value = ImportUiState.Idle
+                        } else {
+                            _importState.value = ImportUiState.Error(
+                                "Archivio ZIP danneggiato o non valido. Riprova a scaricarlo da Instagram."
+                            )
+                        }
+                    }
+                    is GdprImportResult.InsufficientStorage -> {
+                        _autoScanMessage.value = null
+                        _importState.value = if (isSilentAutoScan) {
+                            ImportUiState.Idle
+                        } else {
+                            ImportUiState.Error(
+                                "Spazio di archiviazione insufficiente sul dispositivo per elaborare l'archivio."
+                            )
+                        }
+                    }
+                    is GdprImportResult.ReadError -> {
+                        _autoScanMessage.value = null
+                        _importState.value = if (isSilentAutoScan) {
+                            ImportUiState.Idle
+                        } else {
+                            ImportUiState.Error(
+                                "Impossibile leggere l'archivio selezionato. Riprova."
+                            )
+                        }
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _autoScanMessage.value = null
+                _importState.value = if (isSilentAutoScan) {
+                    ImportUiState.Idle
+                } else {
+                    ImportUiState.Error(
+                        message = e.localizedMessage ?: "Errore durante l'importazione dell'archivio ZIP"
+                    )
+                }
+            } finally {
+                activeImportIsSilent = false
             }
         }
-        activeImportJob = job
+    }
+
+    /**
+     * Valida in modo sincrono e salva atomicamente i macro-interessi (2–10 in WAITING_EMAIL, 2–15 in COMPLETED),
+     * preservando eventuali Luogo di Interesse, svuotando la cache frasi e accodando una sola rigenerazione completa.
+     */
+    fun saveMacroInterests(topics: List<String>): BatchValidationResult {
+        val currentStatus = exportRequestStatus.value
+        if (currentStatus == ExportRequestStatus.NOT_REQUESTED) {
+            return BatchValidationResult.TooFew(ManualInterestValidator.MIN_INTERESTS)
+        }
+        val maxCount = if (currentStatus == ExportRequestStatus.COMPLETED) {
+            InterestCompactor.MAX_MACRO_INTERESTS
+        } else {
+            ManualInterestValidator.MAX_MANUAL_INTERESTS
+        }
+        val validation = ManualInterestValidator.validateBatch(
+            topics = topics,
+            minCount = ManualInterestValidator.MIN_INTERESTS,
+            maxCount = maxCount
+        )
+        if (validation !is BatchValidationResult.Valid) {
+            return validation
+        }
+
+        val normalizedTopics = validation.normalizedTopics
+        viewModelScope.launch {
+            profileWriteMutex.withLock {
+                // Evita di sovrascrivere un profilo appena importato se uno ZIP è stato completato nel frattempo
+                if (currentStatus == ExportRequestStatus.WAITING_EMAIL &&
+                    exportRequestStatus.value == ExportRequestStatus.COMPLETED
+                ) {
+                    return@withLock
+                }
+                appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
+                val now = System.currentTimeMillis()
+                val entities = normalizedTopics.mapIndexed { index, topic ->
+                    UserInterestEntity(
+                        category = InterestCompactor.CATEGORY_MACRO_INTEREST,
+                        topic = topic,
+                        extractedAt = now - index
+                    )
+                }
+                repository.replaceMacroInterestsAndClearPhrases(entities)
+                appContext?.let { PhrasePrefetchWorker.enqueueRefresh(it) }
+            }
+        }
+        return validation
     }
 
     /**
@@ -685,38 +793,50 @@ class MainViewModel(
     }
 
     /**
-     * Inserisce interessi mock compattati nel database Room locale per testare persistenza e reattività del Flow.
+     * Inserisce interessi mock compattati nel database Room locale (solo BuildConfig.DEBUG).
      */
     fun insertMockInterests() {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val mockList = listOf(
-                UserInterestEntity(category = "Macro-Interesse", topic = "Ciclismo", extractedAt = now),
-                UserInterestEntity(category = "Macro-Interesse", topic = "Fotografia", extractedAt = now - 1L),
-                UserInterestEntity(category = "Macro-Interesse", topic = "Cucina", extractedAt = now - 2L),
-                UserInterestEntity(category = "Macro-Interesse", topic = "MTB", extractedAt = now - 3L),
-                UserInterestEntity(category = "Luogo di Interesse", topic = "Bologna", extractedAt = now - 4L)
-            )
-            repository.insertInterests(mockList)
-            onboardingPrefs?.markCompleted()
-            _exportRequestStatus.value = ExportRequestStatus.COMPLETED
-            appContext?.let {
-                ZipReminderWorker.cancelReminders(it)
-                PhrasePrefetchWorker.enqueueRefresh(it)
+            profileWriteMutex.withLock {
+                appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
+                val now = System.currentTimeMillis()
+                val mockList = listOf(
+                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Ciclismo", extractedAt = now),
+                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Fotografia", extractedAt = now - 1L),
+                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Cucina", extractedAt = now - 2L),
+                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "MTB", extractedAt = now - 3L),
+                    UserInterestEntity(category = InterestCompactor.CATEGORY_LOCATION, topic = "Bologna", extractedAt = now - 4L)
+                )
+                withContext(NonCancellable) {
+                    repository.replaceAllInterestsAndClearPhrases(mockList)
+                    onboardingPrefs?.markCompleted()
+                    appContext?.let {
+                        ZipReminderWorker.cancelReminders(it)
+                        PhrasePrefetchWorker.enqueueRefresh(it)
+                    }
+                }
             }
         }
     }
 
     /**
      * Svuota atomicamente la tabella degli interessi e la cache frasi nel database Room locale,
-     * annulla eventuali worker in coda e resetta lo stato a NOT_REQUESTED.
+     * annulla eventuali import/worker/promemoria in coda e resetta lo stato a NOT_REQUESTED.
      */
     fun clearInterests() {
+        val runningImport = activeImportJob
         viewModelScope.launch {
-            appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
-            repository.clearAllInterestsAndCachedPhrases()
-            onboardingPrefs?.resetStatus()
-            _exportRequestStatus.value = ExportRequestStatus.NOT_REQUESTED
+            runningImport?.cancelAndJoin()
+            profileWriteMutex.withLock {
+                appContext?.let {
+                    PhrasePrefetchWorker.cancelPending(it)
+                    ZipReminderWorker.cancelReminders(it)
+                }
+                withContext(NonCancellable) {
+                    repository.clearAllInterestsAndCachedPhrases()
+                    onboardingPrefs?.resetStatus()
+                }
+            }
         }
     }
 

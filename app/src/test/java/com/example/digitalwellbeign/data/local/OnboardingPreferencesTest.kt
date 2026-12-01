@@ -1,11 +1,18 @@
 package com.example.digitalwellbeign.data.local
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class OnboardingPreferencesTest {
 
     private val preferencesMap = mutableMapOf<String, Any?>()
@@ -13,6 +20,7 @@ class OnboardingPreferencesTest {
 
     private val fakeEditor = object : SharedPreferences.Editor {
         private val tempMap = mutableMapOf<String, Any?>()
+        private var cleared = false
 
         override fun putString(key: String, value: String?): SharedPreferences.Editor {
             tempMap[key] = value
@@ -50,6 +58,7 @@ class OnboardingPreferencesTest {
         override fun clear(): SharedPreferences.Editor {
             tempMap.clear()
             preferencesMap.clear()
+            cleared = true
             return this
         }
 
@@ -59,11 +68,16 @@ class OnboardingPreferencesTest {
         }
 
         override fun apply() {
-            preferencesMap.putAll(tempMap)
-            tempMap.keys.forEach { key ->
-                listeners.forEach { it.onSharedPreferenceChanged(fakePrefs, key) }
+            if (cleared) {
+                cleared = false
+                listeners.toList().forEach { it.onSharedPreferenceChanged(fakePrefs, null) }
             }
+            preferencesMap.putAll(tempMap)
+            val changedKeys = tempMap.keys.toList()
             tempMap.clear()
+            changedKeys.forEach { key ->
+                listeners.toList().forEach { it.onSharedPreferenceChanged(fakePrefs, key) }
+            }
         }
     }
 
@@ -207,5 +221,49 @@ class OnboardingPreferencesTest {
         onboardingPrefs.lastRejectedAutoScanSignature = sig
         onboardingPrefs.resetStatus()
         assertNull(onboardingPrefs.lastRejectedAutoScanSignature)
+    }
+
+    @Test
+    fun testExportStatusFlow_emitsTransitionsAndClear() = runTest {
+        val emissions = mutableListOf<ExportRequestStatus>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            onboardingPrefs.exportStatusFlow.take(5).toList(emissions)
+        }
+
+        onboardingPrefs.markRequestWaiting(1000L)
+        onboardingPrefs.markCompleted()
+        onboardingPrefs.resetStatus()
+        onboardingPrefs.markRequestWaiting(2000L)
+        fakePrefs.edit().clear().apply()
+
+        collectJob.join()
+        assertEquals(
+            listOf(
+                ExportRequestStatus.NOT_REQUESTED,
+                ExportRequestStatus.WAITING_EMAIL,
+                ExportRequestStatus.COMPLETED,
+                ExportRequestStatus.NOT_REQUESTED,
+                ExportRequestStatus.WAITING_EMAIL
+            ),
+            emissions
+        )
+        assertEquals(ExportRequestStatus.NOT_REQUESTED, onboardingPrefs.exportRequestStatus)
+    }
+
+    @Test
+    fun testExportStatusFlow_emitsNotRequestedOnNullKeyClear() = runTest {
+        onboardingPrefs.markCompleted()
+        val emissions = mutableListOf<ExportRequestStatus>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            onboardingPrefs.exportStatusFlow.take(2).toList(emissions)
+        }
+
+        fakePrefs.edit().clear().apply()
+        collectJob.join()
+
+        assertEquals(
+            listOf(ExportRequestStatus.COMPLETED, ExportRequestStatus.NOT_REQUESTED),
+            emissions
+        )
     }
 }

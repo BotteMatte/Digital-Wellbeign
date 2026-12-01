@@ -14,7 +14,6 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.digitalwellbeign.MainActivity
 import com.example.digitalwellbeign.R
-import com.example.digitalwellbeign.data.local.AppDatabase
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
 import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import java.util.concurrent.TimeUnit
@@ -30,27 +29,14 @@ class ZipReminderWorker(
     override suspend fun doWork(): Result {
         val prefs = OnboardingPreferences(applicationContext)
 
-        // Se l'utente non è in attesa dell'email, nessuna notifica
+        // Mostra il promemoria finché lo stato dell'export resta WAITING_EMAIL
+        // (anche se l'utente ha salvato interessi manuali temporanei).
         if (prefs.exportRequestStatus != ExportRequestStatus.WAITING_EMAIL) {
             return Result.success()
         }
 
-        // Verifica se il database contiene già interessi
-        return try {
-            val database = AppDatabase.getDatabase(applicationContext)
-            val count = database.wellbeingDao().getInterestsCount()
-            if (count > 0) {
-                // Interessi già presenti: aggiorna lo stato a COMPLETED e non notificare
-                prefs.markCompleted()
-                Result.success()
-            } else {
-                // Ancora in attesa e senza interessi: mostra la notifica
-                showReminderNotification(applicationContext)
-                Result.success()
-            }
-        } catch (e: Exception) {
-            Result.failure()
-        }
+        showReminderNotification(applicationContext)
+        return Result.success()
     }
 
     companion object {
@@ -110,7 +96,10 @@ class ZipReminderWorker(
             }
 
             val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_SUPPRESS_PROXY_LAUNCH, true)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
 
             val pendingIntent = PendingIntent.getActivity(

@@ -27,6 +27,7 @@ fun AppRootScreen(
 ) {
     val isSetupComplete by viewModel.isSetupComplete.collectAsStateWithLifecycle()
     val forceDashboardMode by viewModel.forceDashboardMode.collectAsStateWithLifecycle()
+    val suppressProxyLaunch by viewModel.suppressProxyLaunch.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
 
     if (importState is ImportUiState.ArchiveTooLarge) {
@@ -66,6 +67,14 @@ fun AppRootScreen(
             OnboardingGatekeeperScreen(
                 viewModel = viewModel,
                 onOpenDashboard = { viewModel.setForceDashboardMode(true) },
+                onFinishActivity = onFinishActivity,
+                modifier = modifier
+            )
+        }
+        suppressProxyLaunch -> {
+            // Tap da notifica con setup già completo: apre Dashboard evitando il lancio proxy
+            DashboardScreen(
+                viewModel = viewModel,
                 onFinishActivity = onFinishActivity,
                 modifier = modifier
             )

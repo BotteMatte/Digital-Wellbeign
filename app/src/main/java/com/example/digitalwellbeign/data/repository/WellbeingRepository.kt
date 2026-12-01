@@ -9,6 +9,7 @@ import com.example.digitalwellbeign.data.local.WellbeingDao
 import com.example.digitalwellbeign.data.parser.CacheDirZipStager
 import com.example.digitalwellbeign.data.parser.GdprImportResult
 import com.example.digitalwellbeign.data.parser.GdprZipParser
+import com.example.digitalwellbeign.data.parser.InterestCompactor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
@@ -60,6 +61,20 @@ class WellbeingRepository(
     }
 
     /**
+     * Sostituisce atomicamente i soli macro-interessi (preservando i luoghi) e svuota la cache frasi.
+     */
+    suspend fun replaceMacroInterestsAndClearPhrases(macroInterests: List<UserInterestEntity>) {
+        dao.replaceMacroInterestsAndClearPhrases(macroInterests)
+    }
+
+    /**
+     * Sostituisce atomicamente tutti gli interessi e svuota la cache frasi.
+     */
+    suspend fun replaceAllInterestsAndClearPhrases(interests: List<UserInterestEntity>) {
+        dao.replaceAllInterestsAndClearPhrases(interests)
+    }
+
+    /**
      * Restituisce il conteggio degli interessi memorizzati nel database.
      */
     suspend fun getInterestsCount(): Int {
@@ -95,8 +110,11 @@ class WellbeingRepository(
                         "decompressed=${t.decompressedBytesRead}B interests=${result.interests.size}"
                 )
             }
-            if (result.interests.isNotEmpty()) {
-                dao.replaceAllInterests(result.interests)
+            val hasVisibleInterests = result.interests.any {
+                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+            }
+            if (hasVisibleInterests) {
+                dao.replaceAllInterestsAndClearPhrases(result.interests)
             }
         }
         return result

@@ -81,6 +81,7 @@ class PhrasePrefetchWorker(
             return Result.failure(workDataOf(KEY_STATUS to STATUS_NO_INTERESTS))
         }
 
+        val macroTopics = macroInterests.map { it.topic }
         val allowPlaceSlot = dao.getLocationCount() > 0
         val resolvedModel = keyStore.resolveModel()
         val fallbackModel = GeminiKeyStore.FALLBACK_MODEL
@@ -88,7 +89,7 @@ class PhrasePrefetchWorker(
         val generationResult = try {
             val client = GeminiPhraseClient()
             client.generateBatch(
-                macroInterests = macroInterests.map { it.topic },
+                macroInterests = macroTopics,
                 allowPlaceSlot = allowPlaceSlot,
                 model = resolvedModel,
                 apiKey = apiKey,
@@ -116,7 +117,11 @@ class PhrasePrefetchWorker(
                         createdAt = now
                     )
                 }
-                val swapped = dao.replaceCachedPhrasesIfInterestsExist(entities)
+                val swapped = dao.replaceCachedPhrasesIfProfileMatches(
+                    phrases = entities,
+                    expectedMacroTopics = macroTopics,
+                    expectedHasLocation = allowPlaceSlot
+                )
                 if (swapped) {
                     Result.success(workDataOf(KEY_STATUS to STATUS_SUCCESS))
                 } else {

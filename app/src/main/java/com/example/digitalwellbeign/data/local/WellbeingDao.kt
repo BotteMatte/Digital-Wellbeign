@@ -81,6 +81,9 @@ interface WellbeingDao {
     @Query("DELETE FROM user_interests")
     suspend fun clearAllInterests()
 
+    @Query("DELETE FROM user_interests WHERE category NOT IN ('Luogo di Interesse', 'Luogo Secondario')")
+    suspend fun clearMacroInterests()
+
     /**
      * Sostituisce atomicamente tutti gli interessi memorizzati in una singola transazione Room.
      */
@@ -88,6 +91,27 @@ interface WellbeingDao {
     suspend fun replaceAllInterests(interests: List<UserInterestEntity>) {
         clearAllInterests()
         insertInterests(interests)
+    }
+
+    /**
+     * Sostituisce atomicamente tutti gli interessi e svuota la cache frasi in una singola transazione Room.
+     */
+    @Transaction
+    suspend fun replaceAllInterestsAndClearPhrases(interests: List<UserInterestEntity>) {
+        clearAllInterests()
+        clearCachedPhrases()
+        insertInterests(interests)
+    }
+
+    /**
+     * Sostituisce atomicamente i soli macro-interessi (preservando Luogo di Interesse e Luogo Secondario)
+     * e svuota la cache frasi in una singola transazione Room.
+     */
+    @Transaction
+    suspend fun replaceMacroInterestsAndClearPhrases(macroInterests: List<UserInterestEntity>) {
+        clearMacroInterests()
+        clearCachedPhrases()
+        insertInterests(macroInterests)
     }
 
     // --- Session Metrics ---
@@ -137,8 +161,19 @@ interface WellbeingDao {
     }
 
     @Transaction
-    suspend fun replaceCachedPhrasesIfInterestsExist(phrases: List<MindWanderingPhraseEntity>): Boolean {
-        if (getInterestsCount() <= 0) return false
+    suspend fun replaceCachedPhrasesIfProfileMatches(
+        phrases: List<MindWanderingPhraseEntity>,
+        expectedMacroTopics: List<String>,
+        expectedHasLocation: Boolean
+    ): Boolean {
+        val currentMacroTopics = getTopMacroInterestsOnce(limit = 15).map { it.topic }
+        val currentHasLocation = getLocationCount() > 0
+        if (currentMacroTopics.isEmpty() ||
+            currentMacroTopics != expectedMacroTopics ||
+            currentHasLocation != expectedHasLocation
+        ) {
+            return false
+        }
         clearCachedPhrases()
         insertPhrases(phrases)
         return true

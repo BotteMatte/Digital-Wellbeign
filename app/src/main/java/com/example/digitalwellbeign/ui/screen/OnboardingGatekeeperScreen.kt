@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +51,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.ManualInterestValidator
+import com.example.digitalwellbeign.data.parser.InterestCompactor
+import com.example.digitalwellbeign.ui.components.InterestEditorSection
 import com.example.digitalwellbeign.ui.viewmodel.ImportUiState
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 import java.text.SimpleDateFormat
@@ -81,8 +85,17 @@ fun OnboardingGatekeeperScreen(
     val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val isSetupComplete by viewModel.isSetupComplete.collectAsStateWithLifecycle()
+    val isImportBusy by viewModel.isImportBusy.collectAsStateWithLifecycle()
+
+    val macroTopics = interests
+        .filter {
+            it.category != InterestCompactor.CATEGORY_LOCATION &&
+                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+        }
+        .map { it.topic }
 
     val step1Complete = interests.isNotEmpty()
+    val step1Temporary = step1Complete && exportStatus == ExportRequestStatus.WAITING_EMAIL
     val step2Complete = hasUsagePermission
     val step3Complete = isAccessibilityEnabled
 
@@ -181,24 +194,35 @@ fun OnboardingGatekeeperScreen(
                 }
             }
 
-            // STEP 1: Profilo Interessi Instagram (GDPR) con gestione asincrona
+            // STEP 1: Profilo Interessi Instagram (GDPR) con interessi manuali temporanei in attesa
+            val step1BadgeText = when {
+                step1Temporary -> "✓ INTERESSI TEMPORANEI"
+                step1Complete -> "✓ COMPLETATO"
+                else -> "⚠️ DA COMPLETARE"
+            }
             OnboardingStepCard(
                 stepNumber = "1",
                 title = "Profilo Interessi Instagram",
-                description = if (step1Complete) {
-                    "${interests.size} interessi estratti e memorizzati in Room locale."
-                } else when (exportStatus) {
-                    ExportRequestStatus.NOT_REQUESTED ->
-                        "Richiedi a Meta la copia dei tuoi dati GDPR per estrarre la mappa degli interessi."
-                    ExportRequestStatus.WAITING_EMAIL ->
-                        "Richiesta inoltrata a Meta. Attendi l'email contenente il link per scaricare il file .zip."
-                    ExportRequestStatus.COMPLETED ->
-                        "${interests.size} interessi estratti e memorizzati in Room locale."
+                description = when {
+                    step1Temporary ->
+                        "${macroTopics.size} interessi temporanei salvati. Continuerai a ricevere frasi personalizzate in attesa dello ZIP."
+                    step1Complete ->
+                        "${interests.size} interessi estratti dallo ZIP GDPR e memorizzati in Room locale."
+                    exportStatus == ExportRequestStatus.NOT_REQUESTED ->
+                        "Avvia la richiesta dei tuoi dati GDPR su Instagram; mentre aspetti l'email potrai inserire 2–10 interessi per iniziare subito."
+                    exportStatus == ExportRequestStatus.WAITING_EMAIL ->
+                        "Richiesta inoltrata a Meta. Inserisci 2–10 interessi temporanei per iniziare subito mentre attendi lo ZIP."
+                    else ->
+                        "${interests.size} interessi memorizzati in Room locale."
                 },
-                isCompleted = step1Complete
+                isCompleted = step1Complete,
+                isTemporary = step1Temporary,
+                badgeText = step1BadgeText
             ) {
-                if (step1Complete) {
-                    // Stato completato
+                val metaDyiUrl = "https://accountscenter.instagram.com/info_and_permissions/dyi/"
+
+                if (step1Complete && exportStatus == ExportRequestStatus.COMPLETED) {
+                    // Stato completato da ZIP GDPR
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -213,7 +237,7 @@ fun OnboardingGatekeeperScreen(
                                     )
                                 )
                             },
-                            enabled = importState !is ImportUiState.Loading,
+                            enabled = !isImportBusy,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Aggiorna .ZIP", style = MaterialTheme.typography.labelMedium)
@@ -257,8 +281,7 @@ fun OnboardingGatekeeperScreen(
 
                         Button(
                             onClick = {
-                                val directLink = "https://accountscenter.instagram.com/info_and_permissions/dyi/"
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(directLink)).apply {
+                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(metaDyiUrl)).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                 }
                                 try {
@@ -279,36 +302,24 @@ fun OnboardingGatekeeperScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    zipPickerLauncher.launch(
-                                        arrayOf(
-                                            "application/zip",
-                                            "application/x-zip-compressed",
-                                            "application/octet-stream"
-                                        )
+                        OutlinedButton(
+                            onClick = {
+                                zipPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/octet-stream"
                                     )
-                                },
-                                enabled = importState !is ImportUiState.Loading,
-                                modifier = Modifier.weight(1.2f)
-                            ) {
-                                Text("Ho già lo ZIP", style = MaterialTheme.typography.labelMedium)
-                            }
-
-                            OutlinedButton(
-                                onClick = { viewModel.insertMockInterests() },
-                                modifier = Modifier.weight(0.8f)
-                            ) {
-                                Text("Dati Demo", style = MaterialTheme.typography.labelMedium)
-                            }
+                                )
+                            },
+                            enabled = !isImportBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Ho già lo ZIP", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 } else {
-                    // STATO 1B: WAITING_EMAIL
+                    // STATO 1B: WAITING_EMAIL (sia senza interessi sia con interessi temporanei)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -344,8 +355,38 @@ fun OnboardingGatekeeperScreen(
                                         color = Color(0xFF1976D2)
                                     )
                                 }
+                                TextButton(
+                                    onClick = {
+                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(metaDyiUrl)).apply {
+                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                        }
+                                        try {
+                                            context.startActivity(browserIntent)
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "Impossibile aprire il browser", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Non hai completato la richiesta? Riapri Meta",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                         }
+
+                        // Editor interessi temporanei (2–10)
+                        InterestEditorSection(
+                            initialTopics = macroTopics,
+                            minCount = ManualInterestValidator.MIN_INTERESTS,
+                            maxCount = ManualInterestValidator.MAX_MANUAL_INTERESTS,
+                            showCuratedSuggestions = true,
+                            saveButtonLabel = if (step1Temporary) "Aggiorna interessi temporanei" else "Salva interessi temporanei",
+                            requireChanges = step1Temporary,
+                            enabled = !isImportBusy,
+                            helperNotice = "Questi interessi sono temporanei e verranno sostituiti automaticamente all'importazione dello ZIP di Instagram.",
+                            onSave = { topics -> viewModel.saveMacroInterests(topics) }
+                        )
 
                         // Messaggio esito scansione cartella Download
                         if (!autoScanMessage.isNullOrBlank()) {
@@ -397,7 +438,7 @@ fun OnboardingGatekeeperScreen(
                                     viewModel.scanAndAutoImportZip(context)
                                 }
                             },
-                            enabled = importState !is ImportUiState.Loading,
+                            enabled = !isImportBusy,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -409,32 +450,30 @@ fun OnboardingGatekeeperScreen(
                             )
                         }
 
-                        // Pulsante Seleziona manualmente + Dati Demo
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    zipPickerLauncher.launch(
-                                        arrayOf(
-                                            "application/zip",
-                                            "application/x-zip-compressed",
-                                            "application/octet-stream"
-                                        )
+                        // Pulsante Seleziona manualmente
+                        OutlinedButton(
+                            onClick = {
+                                zipPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/octet-stream"
                                     )
-                                },
-                                enabled = importState !is ImportUiState.Loading,
-                                modifier = Modifier.weight(1.3f)
-                            ) {
-                                Text("Seleziona ZIP manualmente", style = MaterialTheme.typography.labelSmall)
-                            }
+                                )
+                            },
+                            enabled = !isImportBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Seleziona ZIP manualmente", style = MaterialTheme.typography.labelMedium)
+                        }
 
+                        if (step1Temporary) {
                             OutlinedButton(
-                                onClick = { viewModel.insertMockInterests() },
-                                modifier = Modifier.weight(0.7f)
+                                onClick = { viewModel.clearInterests() },
+                                enabled = !isImportBusy,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Demo", style = MaterialTheme.typography.labelSmall)
+                                Text("Ricomincia", style = MaterialTheme.typography.labelMedium)
                             }
                         }
 
@@ -522,9 +561,9 @@ fun OnboardingGatekeeperScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // GESTIONE AZIONE PRINCIPALE / GRACE PERIOD
+            // GESTIONE AZIONE PRINCIPALE
             if (isSetupComplete) {
-                // Setup completato al 100%
+                // Setup completato (con ZIP GDPR o interessi temporanei + permessi attivi)
                 Button(
                     onClick = {
                         viewModel.startMonitoringService(context)
@@ -547,42 +586,6 @@ fun OnboardingGatekeeperScreen(
                         color = Color.White
                     )
                 }
-            } else if (step2Complete && step3Complete && exportStatus == ExportRequestStatus.WAITING_EMAIL) {
-                // GRACE PERIOD: Permessi attivi e utente in attesa dell'email
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            viewModel.startMonitoringService(context)
-                            viewModel.launchInstagram()
-                            onFinishActivity()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF1976D2),
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                    ) {
-                        Text(
-                            text = "🕒 Usa Instagram mentre aspetti l'email",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-                    Text(
-                        text = "Telemetria e anti-doomscrolling sono già attivi. L'app non ti bloccherà mentre aspetti lo ZIP da Meta.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
             } else {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -590,7 +593,7 @@ fun OnboardingGatekeeperScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Completa i passaggi sopra per iniziare il monitoraggio del benessere digitale.",
+                        text = "Completa i passaggi sopra (inclusi almeno 2 interessi) per iniziare il monitoraggio del benessere digitale.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -620,18 +623,38 @@ private fun OnboardingStepCard(
     description: String,
     isCompleted: Boolean,
     modifier: Modifier = Modifier,
+    isTemporary: Boolean = false,
+    badgeText: String = if (isCompleted) "✓ COMPLETATO" else "⚠️ DA COMPLETARE",
     content: @Composable () -> Unit = {}
 ) {
+    val borderColor = when {
+        isTemporary -> Color(0xFF1976D2)
+        isCompleted -> Color(0xFF4CAF50)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val circleColor = when {
+        isTemporary -> Color(0xFF1976D2)
+        isCompleted -> Color(0xFF2E7D32)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val badgeBg = when {
+        isTemporary -> Color(0xFFE3F2FD)
+        isCompleted -> Color(0xFFE8F5E9)
+        else -> Color(0xFFFFF3E0)
+    }
+    val badgeFg = when {
+        isTemporary -> Color(0xFF0D47A1)
+        isCompleted -> Color(0xFF2E7D32)
+        else -> Color(0xFFE65100)
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(
-            1.5.dp,
-            if (isCompleted) Color(0xFF4CAF50) else MaterialTheme.colorScheme.outlineVariant
-        ),
+        border = BorderStroke(1.5.dp, borderColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -646,7 +669,7 @@ private fun OnboardingStepCard(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = if (isCompleted) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
+                        color = circleColor,
                         modifier = Modifier.size(28.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -669,13 +692,13 @@ private fun OnboardingStepCard(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isCompleted) Color(0xFFE8F5E9) else Color(0xFFFFF3E0)
+                    color = badgeBg
                 ) {
                     Text(
-                        text = if (isCompleted) "✓ COMPLETATO" else "⚠️ DA COMPLETARE",
+                        text = badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isCompleted) Color(0xFF2E7D32) else Color(0xFFE65100),
+                        color = badgeFg,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }

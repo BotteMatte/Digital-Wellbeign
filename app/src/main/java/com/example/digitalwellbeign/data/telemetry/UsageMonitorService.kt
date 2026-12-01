@@ -15,6 +15,8 @@ import androidx.core.app.NotificationCompat
 import com.example.digitalwellbeign.MainActivity
 import com.example.digitalwellbeign.R
 import com.example.digitalwellbeign.data.local.AppDatabase
+import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.OnboardingPreferences
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.parser.GdprZipParser
 import com.example.digitalwellbeign.data.repository.WellbeingRepository
@@ -24,6 +26,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -65,14 +69,17 @@ class UsageMonitorService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var monitorJob: Job? = null
+    private var exportStatusJob: Job? = null
 
     private lateinit var usageStatsHelper: UsageStatsHelper
     private lateinit var repository: WellbeingRepository
+    private lateinit var onboardingPrefs: OnboardingPreferences
     private var currentSessionStartTime: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
         usageStatsHelper = UsageStatsHelper(applicationContext)
+        onboardingPrefs = OnboardingPreferences(applicationContext)
         val database = AppDatabase.getDatabase(applicationContext)
         val parser = GdprZipParser()
         repository = WellbeingRepository(database.wellbeingDao(), parser)
@@ -128,17 +135,42 @@ class UsageMonitorService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+
+        startExportStatusObserver()
+    }
+
+    private fun startExportStatusObserver() {
+        if (exportStatusJob?.isActive == true) return
+        exportStatusJob = serviceScope.launch {
+            onboardingPrefs.exportStatusFlow
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { status ->
+                    if (ActiveSessionTracker.isServiceRunning.value && monitorJob?.isActive == true) {
+                        val notificationManager = getSystemService(NotificationManager::class.java)
+                        notificationManager?.notify(
+                            NOTIFICATION_ID,
+                            buildNotification(
+                                isPaused = ActiveSessionTracker.isMonitoringPaused.value,
+                                exportStatus = status
+                            )
+                        )
+                    }
+                }
+        }
     }
 
     /**
      * Costruisce la notifica persistente con tap principale verso la Dashboard
      * e pulsante di azione rapida per mettere in pausa o riattivare il monitoraggio.
+     * In stato WAITING_EMAIL ricorda la modalità senza ZIP e offre l'azione rapida "Importa ZIP".
      */
     private fun buildNotification(
-        isPaused: Boolean = ActiveSessionTracker.isMonitoringPaused.value
+        isPaused: Boolean = ActiveSessionTracker.isMonitoringPaused.value,
+        exportStatus: ExportRequestStatus = onboardingPrefs.exportRequestStatus
     ): Notification {
         val notificationIntent = Intent(this, MainActivity::class.java).apply {
-            putExtra("OPEN_DASHBOARD_DIRECTLY", true)
+            putExtra(MainActivity.EXTRA_SUPPRESS_PROXY_LAUNCH, true)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
@@ -169,14 +201,16 @@ class UsageMonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = if (isPaused) {
-            "Monitoraggio in pausa"
-        } else {
-            "Monitoraggio Digital Wellbeing attivo"
+        val isWaitingForZip = exportStatus == ExportRequestStatus.WAITING_EMAIL
+        val contentText = when {
+            isPaused && isWaitingForZip -> "Monitoraggio in pausa · Modalità senza ZIP Instagram"
+            !isPaused && isWaitingForZip -> "Monitoraggio attivo · Modalità senza ZIP Instagram"
+            isPaused -> "Monitoraggio in pausa"
+            else -> "Monitoraggio Digital Wellbeing attivo"
         }
         val actionLabel = if (isPaused) "Riattiva" else "Metti in pausa"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Digital Wellbeing")
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -189,7 +223,12 @@ class UsageMonitorService : Service() {
             .setSilent(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
+
+        if (isWaitingForZip) {
+            builder.addAction(0, "Importa ZIP", pendingIntent)
+        }
+
+        return builder.build()
     }
 
     private suspend fun closeActiveSessionIfAny() {
@@ -311,6 +350,7 @@ class UsageMonitorService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        exportStatusJob?.cancel()
         monitorJob?.cancel()
         closeActiveSessionSync()
         ActiveSessionTracker.endSession()
@@ -348,6 +388,7 @@ class UsageMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        exportStatusJob?.cancel()
         monitorJob?.cancel()
         closeActiveSessionSync()
         usageStatsHelper.resetTrackingState()

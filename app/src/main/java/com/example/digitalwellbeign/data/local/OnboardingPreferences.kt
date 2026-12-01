@@ -146,7 +146,7 @@ class OnboardingPreferences(
      */
     val exportStatusFlow: Flow<ExportRequestStatus> = callbackFlow {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KEY_EXPORT_STATUS) {
+            if (key == null || key == KEY_EXPORT_STATUS) {
                 trySend(exportRequestStatus)
             }
         }

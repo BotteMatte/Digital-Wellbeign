@@ -20,6 +20,11 @@ import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_OPEN_DASHBOARD_DIRECTLY = "OPEN_DASHBOARD_DIRECTLY"
+        const val EXTRA_SUPPRESS_PROXY_LAUNCH = "SUPPRESS_PROXY_LAUNCH"
+    }
+
     private val viewModel: MainViewModel by viewModels {
         val database = AppDatabase.getDatabase(applicationContext)
         val parser = GdprZipParser()
@@ -64,8 +69,11 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
 
-        if (intent.getBooleanExtra("OPEN_DASHBOARD_DIRECTLY", false)) {
+        if (intent.getBooleanExtra(EXTRA_OPEN_DASHBOARD_DIRECTLY, false)) {
             viewModel.setForceDashboardMode(true)
+        }
+        if (intent.getBooleanExtra(EXTRA_SUPPRESS_PROXY_LAUNCH, false)) {
+            viewModel.setSuppressProxyLaunch(true)
         }
 
         // Estrazione Uri da ACTION_VIEW o ACTION_SEND (menu Condividi o apertura diretta file)

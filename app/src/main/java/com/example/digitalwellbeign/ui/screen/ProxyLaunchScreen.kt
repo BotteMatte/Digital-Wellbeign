@@ -27,7 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,8 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 
 /**
@@ -53,6 +56,7 @@ fun ProxyLaunchScreen(
 ) {
     val context = LocalContext.current
     val progress = remember { Animatable(0f) }
+    val isImportBusy by viewModel.isImportBusy.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         // Avvia il servizio di monitoraggio se non è già in esecuzione
@@ -64,12 +68,19 @@ fun ProxyLaunchScreen(
             animationSpec = tween(durationMillis = 1500, easing = LinearEasing)
         )
 
+        // Se un auto-scan/import ZIP è ancora in corso allo scadere dei 1.5s, attendi il termine
+        if (viewModel.isImportBusy.value) {
+            snapshotFlow { viewModel.isImportBusy.value }.first { !it }
+        }
+
         // Se la coroutine è ancora attiva (non cancellata dal click su Fermati nella Dashboard)
         if (isActive) {
             viewModel.launchInstagram()
             onFinishActivity()
         }
     }
+
+    val isHoldingForImport = isImportBusy && progress.value >= 1f
 
     Box(
         modifier = modifier
@@ -90,15 +101,24 @@ fun ProxyLaunchScreen(
                 modifier = Modifier.size(96.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        progress = { progress.value },
-                        modifier = Modifier.size(80.dp),
-                        strokeWidth = 4.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
+                    if (isHoldingForImport) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(80.dp),
+                            strokeWidth = 4.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { progress.value },
+                            modifier = Modifier.size(80.dp),
+                            strokeWidth = 4.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
                     Text(
-                        text = "📱",
+                        text = if (isHoldingForImport) "📦" else "📱",
                         style = MaterialTheme.typography.headlineLarge
                     )
                 }
@@ -107,7 +127,11 @@ fun ProxyLaunchScreen(
             Spacer(modifier = Modifier.height(28.dp))
 
             Text(
-                text = "Avvio di Instagram con Digital Wellbeing attivo...",
+                text = if (isHoldingForImport) {
+                    "Importazione archivio Instagram in corso..."
+                } else {
+                    "Avvio di Instagram con Digital Wellbeing attivo..."
+                },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,

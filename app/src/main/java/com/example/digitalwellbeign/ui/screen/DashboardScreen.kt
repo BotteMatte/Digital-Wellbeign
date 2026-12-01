@@ -58,9 +58,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.digitalwellbeign.BuildConfig
+import com.example.digitalwellbeign.data.local.BatchValidationResult
+import com.example.digitalwellbeign.data.local.ExportRequestStatus
+import com.example.digitalwellbeign.data.local.ManualInterestValidator
 import com.example.digitalwellbeign.data.local.SessionMetricEntity
 import com.example.digitalwellbeign.data.local.UserInterestEntity
+import com.example.digitalwellbeign.data.parser.InterestCompactor
 import com.example.digitalwellbeign.data.telemetry.InterventionPhase
+import com.example.digitalwellbeign.ui.components.InterestEditorSection
 import com.example.digitalwellbeign.ui.viewmodel.ImportUiState
 import com.example.digitalwellbeign.ui.viewmodel.MainViewModel
 import java.text.SimpleDateFormat
@@ -83,6 +89,18 @@ fun DashboardScreen(
     val coroutineScope = rememberCoroutineScope()
     val interests by viewModel.interests.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
+    val exportRequestStatus by viewModel.exportRequestStatus.collectAsStateWithLifecycle()
+    val downloadTreeUri by viewModel.downloadTreeUri.collectAsStateWithLifecycle()
+    val autoScanMessage by viewModel.autoScanMessage.collectAsStateWithLifecycle()
+    val isImportBusy by viewModel.isImportBusy.collectAsStateWithLifecycle()
+
+    val macroInterests = remember(interests) {
+        interests.filter {
+            it.category != InterestCompactor.CATEGORY_LOCATION &&
+                it.category != InterestCompactor.CATEGORY_SECONDARY_LOCATION
+        }
+    }
+    var isEditingInterests by remember { mutableStateOf(false) }
 
     // Stato Telemetria (Fase 3)
     val hasUsagePermission by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
@@ -123,6 +141,16 @@ fun DashboardScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.importGdprZip(uri)
+        }
+    }
+
+    // Autorizzazione cartella Download per Auto-Import
+    val openTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setDownloadTreeUri(context, uri)
+            viewModel.scanAndAutoImportZip(context)
         }
     }
 
@@ -187,6 +215,85 @@ fun DashboardScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // --- BANNER ATTESA ZIP GDPR (se in modalità senza ZIP) ---
+            if (exportRequestStatus == ExportRequestStatus.WAITING_EMAIL) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFFE3F2FD)
+                    ),
+                    border = BorderStroke(1.dp, Color(0xFF1976D2))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "📦 Modalità senza ZIP Instagram",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0D47A1)
+                        )
+                        Text(
+                            text = "Stai usando interessi temporanei. Appena ricevi lo ZIP da Meta, importalo qui per sostituire interessi e frasi con il tuo profilo Instagram.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF1565C0)
+                        )
+                        if (!autoScanMessage.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = autoScanMessage ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (downloadTreeUri.isNullOrBlank()) {
+                                        openTreeLauncher.launch(null)
+                                    } else {
+                                        viewModel.scanAndAutoImportZip(context)
+                                    }
+                                },
+                                enabled = !isImportBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (downloadTreeUri.isNullOrBlank()) "Abilita Auto-Import" else "Cerca ZIP",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    zipPickerLauncher.launch(
+                                        arrayOf(
+                                            "application/zip",
+                                            "application/x-zip-compressed",
+                                            "application/octet-stream"
+                                        )
+                                    )
+                                },
+                                enabled = !isImportBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Importa ZIP", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- TOP BANNER: LANCIA INSTAGRAM ORA & STATO GATEKEEPER ---
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -336,20 +443,26 @@ fun DashboardScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Pulsanti Azioni Mock & Svuota
+                        // Pulsanti Azioni Mock (solo DEBUG) & Svuota
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
-                                onClick = { viewModel.insertMockInterests() },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Dati Mock")
+                            if (BuildConfig.DEBUG) {
+                                Button(
+                                    onClick = { viewModel.insertMockInterests() },
+                                    enabled = !isImportBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Dati Mock")
+                                }
                             }
 
                             Button(
-                                onClick = { viewModel.clearInterests() },
+                                onClick = {
+                                    isEditingInterests = false
+                                    viewModel.clearInterests()
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -494,14 +607,16 @@ fun DashboardScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        if (BuildConfig.DEBUG) {
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                        // Pulsante di debug per testare subito la notifica del promemoria WorkManager
-                        OutlinedButton(
-                            onClick = { viewModel.triggerReminderDebug(context) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("🔔 Test Notifica Promemoria ZIP (WorkManager)")
+                            // Pulsante di debug per testare subito la notifica del promemoria WorkManager
+                            OutlinedButton(
+                                onClick = { viewModel.triggerReminderDebug(context) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("🔔 Test Notifica Promemoria ZIP (WorkManager)")
+                            }
                         }
                     }
                 }
@@ -1202,13 +1317,71 @@ fun DashboardScreen(
                     }
                 }
 
-            // --- SEZIONE 3: ELENCO DEGLI INTERESSI ESTRATTI ---
-                Text(
-                    text = "Interessi ed Attività Estratte (per Rilevanza):",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            // --- SEZIONE 3: ELENCO E MODIFICA DEGLI INTERESSI ---
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Interessi ed Attività:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (macroInterests.isNotEmpty() && exportRequestStatus != ExportRequestStatus.NOT_REQUESTED) {
+                        OutlinedButton(
+                            onClick = { isEditingInterests = !isEditingInterests },
+                            enabled = !isImportBusy
+                        ) {
+                            Text(
+                                text = if (isEditingInterests) "Chiudi modifica" else "Modifica interessi",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+
+                if (isEditingInterests && macroInterests.isNotEmpty()) {
+                    val editMaxCount = if (exportRequestStatus == ExportRequestStatus.COMPLETED) {
+                        InterestCompactor.MAX_MACRO_INTERESTS
+                    } else {
+                        ManualInterestValidator.MAX_MANUAL_INTERESTS
+                    }
+                    val editNotice = if (macroInterests.size < ManualInterestValidator.MIN_INTERESTS) {
+                        "Aggiungi almeno ${ManualInterestValidator.MIN_INTERESTS - macroInterests.size} interesse per poter salvare. Al salvataggio verrà rigenerato l'intero batch di frasi."
+                    } else {
+                        "Modifica i macro-interessi (eventuali Luoghi di Interesse estratti dallo ZIP restano invariati). Al salvataggio verranno rigenerate le frasi."
+                    }
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        InterestEditorSection(
+                            initialTopics = macroInterests.map { it.topic },
+                            minCount = ManualInterestValidator.MIN_INTERESTS,
+                            maxCount = editMaxCount,
+                            showCuratedSuggestions = false,
+                            saveButtonLabel = "Salva modifiche",
+                            requireChanges = true,
+                            enabled = !isImportBusy,
+                            helperNotice = editNotice,
+                            onCancel = { isEditingInterests = false },
+                            onSave = { updated ->
+                                val result = viewModel.saveMacroInterests(updated)
+                                if (result is BatchValidationResult.Valid) {
+                                    isEditingInterests = false
+                                }
+                                result
+                            },
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
 
             if (interests.isEmpty()) {
                     Box(
@@ -1218,7 +1391,7 @@ fun DashboardScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Nessun interesse salvato nel database locale.\nPremi 'Dati Mock' o importa un archivio ZIP GDPR.",
+                            text = "Nessun interesse salvato nel database locale.\nCompleta l'onboarding o importa un archivio ZIP GDPR.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center

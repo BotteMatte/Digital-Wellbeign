@@ -115,6 +115,7 @@ class InstagramScraperService : AccessibilityService() {
     private var contentVisibleSinceTimestamp: Long = 0L
     private var lastSamplingTimestamp: Long = 0L
     private var lastGuardCheckTimestamp: Long = 0L
+    @Volatile
     private var hasVerifiedInterests: Boolean = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -183,9 +184,7 @@ class InstagramScraperService : AccessibilityService() {
                         }
                         cachedMacroInterests = macros
                         cachedLocations = locs
-                        if (list.isNotEmpty()) {
-                            hasVerifiedInterests = true
-                        }
+                        hasVerifiedInterests = list.isNotEmpty()
                     }
             } catch (_: Exception) {
                 // Ignora errori di lettura DB durante il teardown
