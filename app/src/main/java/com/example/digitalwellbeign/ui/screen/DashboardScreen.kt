@@ -407,12 +407,33 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier.padding(16.dp)
                     ) {
-                        Text(
-                            text = "Archivio Locale Interessi",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Archivio Locale Interessi",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            if (interests.isNotEmpty()) {
+                                val isTemporary = exportRequestStatus == ExportRequestStatus.WAITING_EMAIL
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isTemporary) Color(0xFFE3F2FD) else Color(0xFFE8F5E9)
+                                ) {
+                                    Text(
+                                        text = if (isTemporary) "Temporanei" else "Profilo GDPR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isTemporary) Color(0xFF0D47A1) else Color(0xFF2E7D32),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (isGeminiConfigured) {
@@ -441,45 +462,9 @@ fun DashboardScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
-                        // Pulsanti Azioni Mock (solo DEBUG) & Svuota
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (BuildConfig.DEBUG) {
-                                Button(
-                                    onClick = { viewModel.insertMockInterests() },
-                                    enabled = !isImportBusy,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Dati Mock")
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    isEditingInterests = false
-                                    viewModel.clearInterests()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = "Svuota Database",
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Bottone per importazione archivio ZIP (GDPR)
+                        // Azione primaria: importazione archivio ZIP (GDPR)
                         Button(
                             onClick = {
                                 zipPickerLauncher.launch(
@@ -490,7 +475,7 @@ fun DashboardScreen(
                                     )
                                 )
                             },
-                            enabled = importState !is ImportUiState.Loading,
+                            enabled = !isImportBusy && importState !is ImportUiState.Loading,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             if (importState is ImportUiState.Loading) {
@@ -504,6 +489,30 @@ fun DashboardScreen(
                             } else {
                                 Text("Importa Archivio ZIP (GDPR)")
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Azione secondaria distruttiva: svuota database
+                        OutlinedButton(
+                            onClick = {
+                                isEditingInterests = false
+                                viewModel.clearInterests()
+                            },
+                            enabled = !isImportBusy && (interests.isNotEmpty() || exportRequestStatus != ExportRequestStatus.NOT_REQUESTED),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Svuota Database",
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
 
                         // Banner stato importazione

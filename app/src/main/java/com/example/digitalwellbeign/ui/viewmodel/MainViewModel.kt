@@ -793,33 +793,6 @@ class MainViewModel(
     }
 
     /**
-     * Inserisce interessi mock compattati nel database Room locale (solo BuildConfig.DEBUG).
-     */
-    fun insertMockInterests() {
-        viewModelScope.launch {
-            profileWriteMutex.withLock {
-                appContext?.let { PhrasePrefetchWorker.cancelPending(it) }
-                val now = System.currentTimeMillis()
-                val mockList = listOf(
-                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Ciclismo", extractedAt = now),
-                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Fotografia", extractedAt = now - 1L),
-                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "Cucina", extractedAt = now - 2L),
-                    UserInterestEntity(category = InterestCompactor.CATEGORY_MACRO_INTEREST, topic = "MTB", extractedAt = now - 3L),
-                    UserInterestEntity(category = InterestCompactor.CATEGORY_LOCATION, topic = "Bologna", extractedAt = now - 4L)
-                )
-                withContext(NonCancellable) {
-                    repository.replaceAllInterestsAndClearPhrases(mockList)
-                    onboardingPrefs?.markCompleted()
-                    appContext?.let {
-                        ZipReminderWorker.cancelReminders(it)
-                        PhrasePrefetchWorker.enqueueRefresh(it)
-                    }
-                }
-            }
-        }
-    }
-
-    /**
      * Svuota atomicamente la tabella degli interessi e la cache frasi nel database Room locale,
      * annulla eventuali import/worker/promemoria in coda e resetta lo stato a NOT_REQUESTED.
      */
