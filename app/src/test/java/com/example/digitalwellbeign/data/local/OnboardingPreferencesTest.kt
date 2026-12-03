@@ -190,21 +190,27 @@ class OnboardingPreferencesTest {
         assertEquals(1, onboardingPrefs.preAlertThreshold)
         assertEquals(50, onboardingPrefs.interventionThreshold)
 
-        // preAlert == intervention -> intervention pushed to preAlert + 1
+        // preAlert == intervention -> intervention pushed to preAlert + 3
         onboardingPrefs.setThresholds(20, 20)
         assertEquals(20, onboardingPrefs.preAlertThreshold)
-        assertEquals(21, onboardingPrefs.interventionThreshold)
+        assertEquals(23, onboardingPrefs.interventionThreshold)
 
-        // preAlert == 49, intervention == 10 -> intervention = 50, preAlert = 49
+        // preAlert == 49, intervention == 10 -> preAlert = 47, intervention = 50
         onboardingPrefs.setThresholds(49, 10)
-        assertEquals(49, onboardingPrefs.preAlertThreshold)
+        assertEquals(47, onboardingPrefs.preAlertThreshold)
         assertEquals(50, onboardingPrefs.interventionThreshold)
 
         // Corrupted persisted values normalized on read
         preferencesMap["pre_alert_threshold"] = 50
         preferencesMap["intervention_threshold"] = 50
-        assertEquals(49, onboardingPrefs.preAlertThreshold)
+        assertEquals(47, onboardingPrefs.preAlertThreshold)
         assertEquals(50, onboardingPrefs.interventionThreshold)
+
+        // Legacy persisted pair with gap < 3 normalized on read
+        preferencesMap["pre_alert_threshold"] = 12
+        preferencesMap["intervention_threshold"] = 13
+        assertEquals(12, onboardingPrefs.preAlertThreshold)
+        assertEquals(15, onboardingPrefs.interventionThreshold)
     }
 
     @Test

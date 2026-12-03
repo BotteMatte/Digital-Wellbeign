@@ -130,7 +130,7 @@ fun ProxyLaunchScreen(
                 text = if (isHoldingForImport) {
                     "Importazione archivio Instagram in corso..."
                 } else {
-                    "Avvio di Instagram con Digital Wellbeing attivo..."
+                    "Avvio di Instagram con InstaWell..."
                 },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
@@ -141,7 +141,7 @@ fun ProxyLaunchScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "Monitoraggio sessioni, analisi anti-doomscrolling e scraping semantico attivi in background.",
+                text = "La protezione dallo scorrimento automatico è attiva in background.",
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -174,7 +174,7 @@ fun ProxyLaunchScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "⚙️ Fermati nella Dashboard (Debug/Impostazioni)",
+                    text = "Apri la Dashboard di InstaWell",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )

@@ -203,15 +203,15 @@ class UsageMonitorService : Service() {
 
         val isWaitingForZip = exportStatus == ExportRequestStatus.WAITING_EMAIL
         val contentText = when {
-            isPaused && isWaitingForZip -> "Monitoraggio in pausa · Modalità senza ZIP Instagram"
-            !isPaused && isWaitingForZip -> "Monitoraggio attivo · Modalità senza ZIP Instagram"
+            isPaused && isWaitingForZip -> "Monitoraggio in pausa · Interessi temporanei"
+            !isPaused && isWaitingForZip -> "Monitoraggio attivo · Interessi temporanei"
             isPaused -> "Monitoraggio in pausa"
-            else -> "Monitoraggio Digital Wellbeing attivo"
+            else -> "Monitoraggio InstaWell attivo"
         }
         val actionLabel = if (isPaused) "Riattiva" else "Metti in pausa"
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Digital Wellbeing")
+            .setContentTitle("InstaWell")
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(pendingIntent)
@@ -252,10 +252,10 @@ class UsageMonitorService : Service() {
             notificationManager?.deleteNotificationChannel(LEGACY_CHANNEL_ID)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Monitoraggio Digital Wellbeing",
+                "Monitoraggio InstaWell",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifica persistente per il monitoraggio del benessere digitale"
+                description = "Notifica persistente per il monitoraggio di InstaWell"
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)

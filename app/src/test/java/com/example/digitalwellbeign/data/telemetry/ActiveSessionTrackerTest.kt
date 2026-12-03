@@ -62,27 +62,29 @@ class ActiveSessionTrackerTest {
 
     @Test
     fun testEndSessionPreservesLastMetricsAndResetsPhase() {
-        ActiveSessionTracker.setThresholds(1, 2)
+        ActiveSessionTracker.setThresholds(1, 4)
         ActiveSessionTracker.startSession(102L, "com.instagram.android")
         val now = System.currentTimeMillis()
         ActiveSessionTracker.recordScroll(now, 1200L)
         ActiveSessionTracker.recordScroll(now + 1000L, 1400L)
-        ActiveSessionTracker.recordActiveInteraction(now + 2000L)
+        ActiveSessionTracker.recordScroll(now + 2000L, 1200L)
+        ActiveSessionTracker.recordScroll(now + 3000L, 1400L)
+        ActiveSessionTracker.recordActiveInteraction(now + 4000L)
 
-        assertEquals(2, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(4, ActiveSessionTracker.scrollCountInSession.value)
         assertEquals(1, ActiveSessionTracker.activeClickCountInSession.value)
         assertEquals(1300L, ActiveSessionTracker.averageDwellTimeMs.value)
-        assertEquals(2.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
+        assertEquals(4.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.INTERVENTION, ActiveSessionTracker.interventionPhase.value)
 
         // Quando la sessione termina, le metriche e lo score rimangono per la Dashboard ma phase torna NONE
         ActiveSessionTracker.endSession()
         assertNull(ActiveSessionTracker.activeSessionId.value)
         assertNull(ActiveSessionTracker.activePackage.value)
-        assertEquals(2, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(4, ActiveSessionTracker.scrollCountInSession.value)
         assertEquals(1, ActiveSessionTracker.activeClickCountInSession.value)
         assertEquals(1300L, ActiveSessionTracker.averageDwellTimeMs.value)
-        assertEquals(2.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
+        assertEquals(4.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.NONE, ActiveSessionTracker.interventionPhase.value)
 
         // All'avvio di una nuova sessione social, i contatori e lo score vengono resettati
@@ -135,9 +137,9 @@ class ActiveSessionTrackerTest {
     @Test
     fun testTwoPhaseTransitionsAndCycleReset() {
         ActiveSessionTracker.startSession(200L, "com.instagram.android")
-        ActiveSessionTracker.setThresholds(3, 5)
+        ActiveSessionTracker.setThresholds(3, 6)
         assertEquals(3, ActiveSessionTracker.preAlertThreshold.value)
-        assertEquals(5, ActiveSessionTracker.interventionThreshold.value)
+        assertEquals(6, ActiveSessionTracker.interventionThreshold.value)
         assertEquals(InterventionPhase.NONE, ActiveSessionTracker.interventionPhase.value)
 
         val now = System.currentTimeMillis()
@@ -151,31 +153,33 @@ class ActiveSessionTrackerTest {
         assertEquals(3.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.PRE_ALERT, ActiveSessionTracker.interventionPhase.value)
 
-        // 4° e 5° scroll -> INTERVENTION
+        // 4°, 5° e 6° scroll -> INTERVENTION
         ActiveSessionTracker.recordScroll(now + 4000L, 1000L)
         assertEquals(InterventionPhase.PRE_ALERT, ActiveSessionTracker.interventionPhase.value)
         ActiveSessionTracker.recordScroll(now + 5000L, 1000L)
-        assertEquals(5.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
+        assertEquals(InterventionPhase.PRE_ALERT, ActiveSessionTracker.interventionPhase.value)
+        ActiveSessionTracker.recordScroll(now + 6000L, 1000L)
+        assertEquals(6.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.INTERVENTION, ActiveSessionTracker.interventionPhase.value)
 
         // Trailing fling durante INTERVENTION: aggiorna contatore grezzo ma non muta score pesato
-        ActiveSessionTracker.recordScroll(now + 6000L, 1000L)
-        assertEquals(6, ActiveSessionTracker.scrollCountInSession.value)
-        assertEquals(5.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
+        ActiveSessionTracker.recordScroll(now + 7000L, 1000L)
+        assertEquals(7, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(6.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.INTERVENTION, ActiveSessionTracker.interventionPhase.value)
 
         // Reset ciclo preserva i contatori grezzi
         ActiveSessionTracker.resetInterventionCycle()
         assertEquals(0.0, ActiveSessionTracker.weightedScrollScore.value, 1e-6)
         assertEquals(InterventionPhase.NONE, ActiveSessionTracker.interventionPhase.value)
-        assertEquals(6, ActiveSessionTracker.scrollCountInSession.value)
+        assertEquals(7, ActiveSessionTracker.scrollCountInSession.value)
         assertEquals(1000L, ActiveSessionTracker.averageDwellTimeMs.value)
     }
 
     @Test
     fun testSlowBrowsingDelaysPreAlert() {
         ActiveSessionTracker.startSession(210L, "com.instagram.android")
-        ActiveSessionTracker.setThresholds(3, 5)
+        ActiveSessionTracker.setThresholds(3, 6)
         val now = System.currentTimeMillis()
 
         // 4 scroll lenti da 9750ms (peso 0.5 ciascuno) -> score 2.0 < 3.0 (NONE)
@@ -196,7 +200,7 @@ class ActiveSessionTrackerTest {
     @Test
     fun testWellbeingInterventionDoesNotTriggerForNonInstagramPackages() {
         ActiveSessionTracker.startSession(300L, "com.android.chrome")
-        ActiveSessionTracker.setThresholds(2, 3)
+        ActiveSessionTracker.setThresholds(2, 5)
 
         val now = System.currentTimeMillis()
         for (i in 1..5) {
@@ -240,23 +244,39 @@ class ActiveSessionTrackerTest {
 
         // Con sessione chiusa (activePackage == null), abbassare le soglie non attiva PRE_ALERT/INTERVENTION
         ActiveSessionTracker.startSession(500L, "com.instagram.android")
-        ActiveSessionTracker.recordScroll(1000L, 1000L)
-        ActiveSessionTracker.recordScroll(2000L, 1000L)
-        ActiveSessionTracker.recordScroll(3000L, 1000L)
+        for (i in 1..5) {
+            ActiveSessionTracker.recordScroll(i * 1000L, 1000L)
+        }
         ActiveSessionTracker.endSession()
 
-        ActiveSessionTracker.setThresholds(2, 3)
+        ActiveSessionTracker.setThresholds(2, 5)
         assertEquals(InterventionPhase.NONE, ActiveSessionTracker.interventionPhase.value)
 
         // Con sessione Instagram attiva, rivaluta subito la fase
         ActiveSessionTracker.startSession(501L, "com.instagram.android")
-        ActiveSessionTracker.recordScroll(4000L, 1000L)
-        ActiveSessionTracker.recordScroll(5000L, 1000L)
-        ActiveSessionTracker.recordScroll(6000L, 1000L)
+        for (i in 1..5) {
+            ActiveSessionTracker.recordScroll(6000L + i * 1000L, 1000L)
+        }
         assertEquals(InterventionPhase.INTERVENTION, ActiveSessionTracker.interventionPhase.value)
 
         ActiveSessionTracker.setThresholds(10, 20)
         assertEquals(InterventionPhase.NONE, ActiveSessionTracker.interventionPhase.value)
+    }
+
+    @Test
+    fun testNormalizeAndDirectionalAdjustmentsEnforceMinGap3() {
+        assertEquals(10 to 13, ActiveSessionTracker.normalizeThresholds(10, 11))
+        assertEquals(47 to 50, ActiveSessionTracker.normalizeThresholds(49, 50))
+        assertEquals(47 to 50, ActiveSessionTracker.normalizeThresholds(50, 50))
+        assertEquals(1 to 4, ActiveSessionTracker.normalizeThresholds(0, 1))
+
+        // Spinta verso l'alto di intervention quando si alza preAlert
+        assertEquals(14 to 17, ActiveSessionTracker.adjustPreAlertThreshold(10, 15, 14))
+        assertEquals(47 to 50, ActiveSessionTracker.adjustPreAlertThreshold(40, 48, 50))
+
+        // Spinta verso il basso di preAlert quando si abbassa intervention
+        assertEquals(11 to 14, ActiveSessionTracker.adjustInterventionThreshold(12, 20, 14))
+        assertEquals(1 to 4, ActiveSessionTracker.adjustInterventionThreshold(10, 20, 2))
     }
 
     @Test

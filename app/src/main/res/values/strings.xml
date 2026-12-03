@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">InstaWell</string>
-    <string name="accessibility_service_description">Monitoraggio dinamico delle interazioni e del doomscrolling per la ricerca sul benessere digitale.</string>
+    <string name="accessibility_service_description">Aiuta InstaWell a riconoscere lo scorrimento continuo su Instagram e a proporti una breve pausa.</string>
 </resources>

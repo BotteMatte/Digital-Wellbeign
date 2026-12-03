@@ -311,7 +311,7 @@ class InstagramOverlayController(
         }
 
         val titleView = TextView(service).apply {
-            text = "Pausa Digital Wellbeing"
+            text = "Pausa InstaWell"
             setTextColor(TEXT_SUBTITLE_COLOR)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD

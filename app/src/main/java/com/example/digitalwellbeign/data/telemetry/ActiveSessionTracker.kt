@@ -24,9 +24,10 @@ object ActiveSessionTracker {
 
     const val DEFAULT_PRE_ALERT_THRESHOLD = 12
     const val DEFAULT_INTERVENTION_THRESHOLD = 20
+    const val MIN_THRESHOLD_GAP = 3
     const val MIN_PRE_ALERT = 1
-    const val MAX_PRE_ALERT = 49
-    const val MIN_INTERVENTION = 2
+    const val MAX_PRE_ALERT = 47
+    const val MIN_INTERVENTION = 4
     const val MAX_INTERVENTION = 50
 
     const val FAST_DWELL_MS = 4_500L
@@ -94,14 +95,40 @@ object ActiveSessionTracker {
 
     /**
      * Normalizza le soglie garantendo [MIN_PRE_ALERT]..[MAX_PRE_ALERT],
-     * [MIN_INTERVENTION]..[MAX_INTERVENTION] e l'invariante `preAlert < intervention`.
+     * [MIN_INTERVENTION]..[MAX_INTERVENTION] e l'invariante `preAlert <= intervention - MIN_THRESHOLD_GAP`.
      */
     fun normalizeThresholds(preAlert: Int, intervention: Int): Pair<Int, Int> {
         var pre = preAlert.coerceIn(MIN_PRE_ALERT, MAX_PRE_ALERT)
         var inter = intervention.coerceIn(MIN_INTERVENTION, MAX_INTERVENTION)
-        if (pre >= inter) {
-            inter = (pre + 1).coerceAtMost(MAX_INTERVENTION)
-            pre = (inter - 1).coerceAtLeast(MIN_PRE_ALERT)
+        if (inter - pre < MIN_THRESHOLD_GAP) {
+            inter = (pre + MIN_THRESHOLD_GAP).coerceAtMost(MAX_INTERVENTION)
+            pre = (inter - MIN_THRESHOLD_GAP).coerceAtLeast(MIN_PRE_ALERT)
+        }
+        return pre to inter
+    }
+
+    /**
+     * Regola la soglia di pre-allerta mantenendo l'invariante `preAlert <= intervention - MIN_THRESHOLD_GAP`.
+     * Se la nuova pre-allerta si avvicina a meno di [MIN_THRESHOLD_GAP] dall'intervento, spinge verso l'alto `intervention`.
+     */
+    fun adjustPreAlertThreshold(currentPre: Int, currentInter: Int, newPre: Int): Pair<Int, Int> {
+        val pre = newPre.coerceIn(MIN_PRE_ALERT, MAX_PRE_ALERT)
+        var inter = currentInter.coerceIn(MIN_INTERVENTION, MAX_INTERVENTION)
+        if (inter - pre < MIN_THRESHOLD_GAP) {
+            inter = (pre + MIN_THRESHOLD_GAP).coerceAtMost(MAX_INTERVENTION)
+        }
+        return pre to inter
+    }
+
+    /**
+     * Regola la soglia di intervento mantenendo l'invariante `preAlert <= intervention - MIN_THRESHOLD_GAP`.
+     * Se il nuovo intervento si avvicina a meno di [MIN_THRESHOLD_GAP] dalla pre-allerta, spinge verso il basso `preAlert`.
+     */
+    fun adjustInterventionThreshold(currentPre: Int, currentInter: Int, newInter: Int): Pair<Int, Int> {
+        val inter = newInter.coerceIn(MIN_INTERVENTION, MAX_INTERVENTION)
+        var pre = currentPre.coerceIn(MIN_PRE_ALERT, MAX_PRE_ALERT)
+        if (inter - pre < MIN_THRESHOLD_GAP) {
+            pre = (inter - MIN_THRESHOLD_GAP).coerceAtLeast(MIN_PRE_ALERT)
         }
         return pre to inter
     }
